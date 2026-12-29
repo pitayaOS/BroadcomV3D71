@@ -1,0 +1,17 @@
+pipeline neighbour: The driver has no program for the function neighbour of tiles: the fragment function neighbour: a function of a tile that reads or writes other pixels than its own thread's, at: ...
+pipeline waits: The driver has no program for the function waits of tiles: the fragment function waits: a function of a tile whose threads wait for each other, at: ...
+pipeline of four samples: The driver has no program for the function halves of tiles: it is for passes of 4 samples a pixel, and functions of tiles are written for one.
+pipeline large: The driver has no program for rects and large: the fragment function large: 80 bytes of data for each pixel of the tile, and there are 64 at most.
+pipeline inorder: The driver has no program for rects and inorder: the fragment function inorder: a buffer that fragments write in the order of what is drawn: the GPU keeps no such order.
+pipeline lentinorder: The driver has no program for rects and lentinorder: the fragment function lentinorder: a buffer that fragments write in the order of what is drawn: the GPU keeps no such order.
+pipeline of a vertex function: The driver has no program for the function rects of tiles: a pipeline for tiles needs a kernel or a function for fragments.
+right: nothing
+no room for the data: a draw is left out: of rects and first: its function has 48 bytes of its own for each pixel of the tile, and the pass has room for 16: imageblockSampleLength is 16, and 1 of the GPU's 8 render targets are colours
+a draw with a pipeline for tiles: a draw is left out: its pipeline of lit is one for tiles, and it draws vertices
+a dispatch with a pipeline for draws: a draw is left out: it is a dispatch over the pass's tiles, and its pipeline is one for draws
+one thread for each tile: a draw is left out: it runs lit for 1 x 1 x 1 threads of a tile of 32 x 32 pixels: only a thread for each pixel is written
+memory written over the edge: a draw is left out: it runs clears, which writes memory, in a pass of 100 x 70 pixels, whose last tiles go over its edges: threads outside the picture are not written
+no threadgroup memory: a draw is left out: of rects and counts: the threadgroup memory at index 1 that its function uses has no length (setThreadgroupMemoryLength:offset:atIndex:)
+threadgroup memory of a part: a draw is left out: of rects and counts: threadgroup memory of a pass in an encoder of a parallel encoder is not written
+four samples: The driver has no program for rects and first: first keeps data of its own in the tile or in threadgroup memory, which is written for passes of one sample a pixel, not of 4.
+too much threadgroup memory: a draw is left out: of rects and counts: 4112 bytes of threadgroup memory from 0 on are not in the 4096 that the pass has for a tile (threadgroupMemoryLength), or begin at no multiple of 16

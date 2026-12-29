@@ -1,0 +1,16 @@
+// Copyright 2026 Alex Garcia
+// SPDX-License-Identifier: Apache-2.0
+
+        // The GPU, for BroadcomV3D71.kext. Goes under arm-io in the device tree with which macOS starts on the Pi: github.com/pitayaOS/DeviceTrees
+        // has it, in raspberrypi/bcm2712.dtsi. All addresses are physical: two cells, low half first.
+        v3d {
+            name = "v3d";
+            compatible = "brcm,2712-v3d";
+            registers = <0x02000000 0x10 0x4000 0x0     // hub
+                         0x02008000 0x10 0x6000 0x0     // core 0
+                         0x02030800 0x10 0x0700 0x0     // SMS, the GPU's power controller
+                         0x7d200000 0x10 0x1000 0x0>;   // the SoC's power manager, shared with the watchdog
+            interrupts = <0x119 0x1 0x80 0x0        // SPI 249, level: core 0
+                          0x11a 0x1 0x80 0x0>;      // SPI 250, level: the hub
+            interrupt-parent = <0x2>;
+        };

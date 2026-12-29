@@ -1,0 +1,21 @@
+# What tools/softscenes.sh knows to differ from this Mac's GPU, or leaves out: "<pattern of a picture's name> <how many elements may be apart, or - if it is not drawn>: <why>", "group <name>: <why>".
+group aside: a minute and a half in software, 512 programs' memory beside each other; tools/drawjobs.sh, in the series, runs the same scenes' programs (tools/edges.py)
+group wide: textures of 16384 pixels a side, gigabytes for each; they are for a Pi (tools/linux-gpu.sh scenes wide)
+# Addresses and numbers of textures in argument buffers, which are each GPU's own
+(argsheap|writtenlate|writtenmany|writtenoffset)\.buffer1 4: the words are addresses and numbers of textures
+paired\.buffer0 5: the words are numbers of textures and samplers; tools/orders.py, in the step drawjobs, looks at what is read by them
+# What Metal leaves open
+(beyond\.vbuffer2|beyondfetch\.buffer1) 28: attributes past the end of their buffer: what a GPU gives there nobody says
+(centroid4|pulledcent4)\.resolved0 22: which place among the covered samples stands for them all, by 3 of 255 at most: V3D has rules of its own (centroid_of() in tools/soft/softgpu.c)
+pulledown2\.resolved0 88: numbers taken at the place of each of two samples: a V3D draws two samples with its four, which lie elsewhere
+# Which pixels a line takes, and where on it their numbers are taken, each GPU has by its own rule. The corners are compared by tools/drawjobs.sh
+(quadlines|trilines)\.(colour0|depth)(@\d)? 26: lines between the points of a patch
+diced1-(4|23|24|28|44)\.(colour0|depth) 301: the five of the 60 patches by chance that are drawn as lines
+barycentriclin\w+\.(colour0|depth) 301: the place on a line that a function asks for, by 5 of 255 at most
+# Rounding
+shared-halves\.colour0 402: by one step of nine bits: the function gives 16-bit floats, and what lies midway between two of them (0x1p-25) is rounded before the pixel rounds it; this Mac's rounds once
+(wide|widecurved)-noalpha\.colour0 2023: an alpha that the draw leaves out keeps its bits here, and this Mac's GPU changes them: the lowest six are 0 then, and what is below 0x6000 is 0x6000; tools/planes.py, in the step drawjobs, asks for the kept bits
+(clipdiscard4|clipmask4)\.resolved0 1: a sample beside the plane that the function cuts at
+triclipsnumbers\.(colour0|depth)@1 8: pixels whose middles lie on the plane that the function cuts at: drawn here, not there
+viewports\.colour0 4: by 2 of 255, of a triangle in two viewports; not explained
+edges\.colour0 16: 64 rectangles whose edges go by the pixels' middles in steps of 1/512: that scene asks a GPU for its rule and is no test (tools/edges.py)

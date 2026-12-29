@@ -1,0 +1,168 @@
+# What the visit runs: <name> <how it is made> <how often each job runs, more than once for a time> <what it decides>
+# How: own (tools/visit/scenes.m), tmuc (the same, with a compiler that writes the texture unit's words to the register tmuc), a picture of tools/soft/pictures.m, graph:<operation>,
+# nets:<part>, meshes:<case> (tools/meshes.m), tiles:<case> (tools/tiles.m), borders:<case> (tools/borders.m), fours:<case> (tools/fours.m), or here (visit-linux.py makes it on the Pi)
+
+# ---- a texture's words from a register
+plain-kernel own 1 what the next three are measured by: the same work with the words as the driver writes them now. If this is not right either, the difference is no matter of the words
+plain-fragment own 1 the same for word-fragment
+plain-vertex own 1 the same for word-vertex
+word-kernel tmuc 1 whether a kernel can choose a texture by a register. If only this one of the three is right, kernels may do it and drawings not
+word-fragment tmuc 1 the same for a fragment function. The words may be split by a thread switch there
+word-vertex tmuc 1 the same for a vertex function, in the sorting half too
+
+# ---- pictures that no job has asked a V3D for yet
+wide-1 own 1 whether one target of 128 bits a pixel holds and loads all its bits (tiles of 64 x 32)
+wide-2 own 1 the same with two (tiles of 32 x 32)
+wide-4 own 1 the same with four (tiles of 32 x 16)
+wide-8 own 1 the same with eight (tiles of 16 x 16, the smallest that a pass of one sample has: 8 x 8 come with four samples alone). If it is right, data in the tile may lie in such targets
+wide-ends own 1 whether targets 0 and 7 with nothing between them start right
+flip-64 own 1 Flip Y, a height of whole tiles, stored and loaded again
+flip-100 own 1 Flip Y where the last tile is cut
+flip-1080 own 1 Flip Y at a film's height
+middle own 1 whether a pass into the middle of a larger picture of rows leaves alone what is beside it
+middle-flip own 1 Flip Y in the middle of a larger memory, 90 lines: whether the lines of the last tile that the picture has not are left out, else they go before its memory
+points own 1 points of up to 40 pixels over the seams of tiles and the edges of the picture
+points-outside own 1 whether a point is drawn whose middle is outside of the picture, as Apple's GPUs do. If not, the driver has to draw those as squares
+
+# ---- object and mesh functions
+mesh-rows meshes:rows 1 whether a list that branches to draws with a base instance draws the meshes that two jobs of the dispatcher left in memory
+mesh-blended meshes:blended 1 whether the draws of instances keep their order, with a rectangle between two sheets
+mesh-none meshes:nothing 1 the place in the list when no mesh is drawn: nothing branches
+mesh-points meshes:points 1 points from meshes
+mesh-layers meshes:layered 1 a layer for each primitive
+mesh-ports meshes:ported 1 a viewport for each primitive
+mesh-culled meshes:culled 1 primitives that the function culls
+mesh-writes meshes:writes 1 object and mesh functions that write buffers and share memory in a threadgroup, with threadgroups cut off at the end of the grid
+mesh-heavy meshes:heavy 1 16,384 bytes handed over
+mesh-wide meshes:wide 1 threadgroups of 700 and of 512 threads
+mesh-listed meshes:same-rows-listed 1 draws of meshes in a list of commands
+mesh-random3 meshes:random3 1 grids and meshes at random, blended
+mesh-random7 meshes:random7 1 the same with a depth test
+mesh-random20 meshes:random20 1 the same, and backs that are culled
+time-mesh-most meshes:most 5 how long two meshes of 256 vertices and 512 primitives take: the first job of the scene runs the function, the second sorts and draws
+
+# ---- the Pi's own video decoder
+copy-unit here 1 -
+strips-kernel own 1 whether a kernel reads the decoder's strips of 10 bits
+strips-pass own 1 whether a pass does
+time-strips-kernel own 5 how long a kernel takes for a 960 x 540 picture of 10 bits: times 16 for 3840 x 2160, where a film has 16 to 41 ms for all (the larger one takes the V3D in software a quarter of an hour)
+time-strips-pass own 5 how long two passes take for it: the faster of the two is the way for films
+
+# ---- how long, and right numbers of whole frameworks
+time-fma own 5 what the driver's fma() costs: 16,384 threads with 512 each, against the next line
+time-apart own 5 the same with a product and a sum
+own-bytes own:bytes 1 whether the 256 numbers of 8 bits come back whole. The right bytes are the plug-in's: if that loses some, the loss counts as right here
+ci-gaussianblur ci:CIGaussianBlur 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-motionblur ci:CIMotionBlur 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-bumpdistortion ci:CIBumpDistortion 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-colorcube ci:CIColorCube 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-hueadjust ci:CIHueAdjust 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-areaaverage ci:CIAreaAverage 1 whether a V3D gives the bytes of the V3D in software. This plug-in's numbers are NOT this Mac's here (tools/soft/known.txt), so a RIGHT says that both V3Ds are alike and no more
+ci-areahistogram ci:CIAreaHistogram 1 whether a V3D gives the bytes of the V3D in software. This plug-in's numbers are NOT this Mac's here (tools/soft/known.txt), so a RIGHT says that both V3Ds are alike and no more
+ci-histogramdisplayfilter ci:CIHistogramDisplayFilter 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-roundedqrcodegenerator ci:CIRoundedQRCodeGenerator 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-unsharpmask ci:CIUnsharpMask 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-bloom ci:CIBloom 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-blendwithmask ci:CIBlendWithMask 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-convolution5x5 ci:CIConvolution5X5 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-kaleidoscope ci:CIKaleidoscope 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-lanczosscaletransform ci:CILanczosScaleTransform 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-medianfilter ci:CIMedianFilter 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-crystallize ci:CICrystallize 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-guidedfilter ci:CIGuidedFilter 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+ci-sourceovercompositing ci:CISourceOverCompositing 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+cik-string cik:string 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+cik-source cik:source 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+hdr-map hdr:map 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+hdr-tone hdr:tone 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+hdr-photo hdr:photo 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+scn-plain scn:plain 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+scn-pbr scn:pbr 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+scn-shadow scn:shadow 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+scn-fog scn:fog 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+scn-morph scn:morph 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+scn-skin scn:skin 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+scn-text scn:text 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+scn-blurred scn:blurred 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+sk-plain sk:plain 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+sk-shader sk:shader 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+sk-effect sk:effect 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+sk-light sk:light 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+sk-crop sk:crop 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+sk-warp sk:warp 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+mps-gaussianblur-rgba8 mps:MPSImageGaussianBlur:rgba8 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+mps-median-r8 mps:MPSImageMedian:r8 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+mps-sobel-r32f mps:MPSImageSobel:r32f 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+mps-canny-rgba8 mps:MPSImageCanny:rgba8 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+mps-histogram-rgba8 mps:MPSImageHistogram:rgba8 1 whether a V3D gives the bytes of the V3D in software. This plug-in's numbers are NOT this Mac's here (tools/soft/known.txt), so a RIGHT says that both V3Ds are alike and no more
+mps-statisticsmeanandvariance-rgba16f mps:MPSImageStatisticsMeanAndVariance:rgba16f 1 whether a V3D gives the bytes of the V3D in software. This plug-in's numbers are NOT this Mac's here (tools/soft/known.txt), so a RIGHT says that both V3Ds are alike and no more
+mps-reducerowmin-rgba8 mps:MPSImageReduceRowMin:rgba8 1 whether a V3D gives the bytes of the V3D in software. This plug-in's numbers are NOT this Mac's here (tools/soft/known.txt), so a RIGHT says that both V3Ds are alike and no more
+mps-lanczosscale-rgb10a2 mps:MPSImageLanczosScale:rgb10a2 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+mps-integral-r32f mps:MPSImageIntegral:r32f 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+own-stitched own:stitched 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-matmullarge graph:matmullarge 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-conv graph:conv 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-convgroups graph:convgroups 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-convtranspose graph:convtranspose 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-softmax graph:softmax 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-lstm graph:lstm 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-attention graph:attention 1 whether a V3D gives the bytes that were compared with this Mac's GPU here (needs SIMD groups of 32 threads: from a plug-in without them the right bytes are wrong numbers, too)
+graph-cumsum graph:cumsum 1 whether a V3D gives the bytes that were compared with this Mac's GPU here (needs SIMD groups of 32 threads)
+graph-sort0 graph:sort0 1 whether a V3D gives the bytes that were compared with this Mac's GPU here (needs SIMD groups of 32 threads)
+graph-topk graph:topk 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-gathernd graph:gathernd 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-scatternd graph:scatternd 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-fft graph:fft 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-reductionsum1 graph:reductionSum1 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-maxpool4 graph:maxpool4 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-resize graph:resize 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-normalize graph:normalize 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-while graph:while 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-matmul40-half graph:matmul40_half 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+graph-softmax-half graph:softmax_half 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+nets-rays nets:rays 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+nets-network nets:network 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+nets-neuron nets:neuron 1 whether a V3D gives the bytes that were compared with this Mac's GPU here
+
+# ---- functions of tiles and data in the tile: with these right, V3DAPPLE4 may become the ordinary answer
+tiles-stack tiles:stack 1 whether four hidden targets of 128 bits keep what functions put there and read again, draw over draw, beside a colour, with pixels given up in between
+tiles-data tiles:data 1 the same through three functions with other members, with a depth test
+tiles-lit tiles:lit-kernel 1 a function of tiles between draws: one triangle over the pass that reads the hidden targets and the colour, and writes both
+tiles-nowhere tiles:lit-nowhere 1 the same with a colour that has no memory
+tiles-colours tiles:colours 1 three colours of 32 and 64 bits read and written by one function
+tiles-places tiles:places-32x16 1 what a function is told of its tile, all numbers in 128 bits
+tiles-layers tiles:places-layers 1 the same in a pass of two layers
+tiles-lent tiles:lent 1 threadgroup memory of a pass: fragments that count into it by atomics, in one job, and functions that read it in the next
+tiles-lent-data tiles:lent-data 1 the same with data in the tile, which go to memory and come back between the jobs
+tiles-leaves tiles:leaves 1 a function of tiles that writes a buffer, and draws of the next job that read it
+tiles-paints tiles:paints 1 the same with textures, one of them sampled
+tiles-large tiles:lit-large 3 the time of a deferred pass of 1000 x 600 in the tile
+
+# four samples a pixel (tools/fours.m): the last three are larger than 4096 pixels a side, which the driver does with V3DWIDEFOUR=1 alone
+four-tiles fours:tiles 1 the software V3D's rules for four samples, by a pass with depth and stencil in tiles of five sizes: this one has to be right for the others to say anything
+four-each fours:each 1 a program that runs once for each sample, and where its numbers are taken
+four-centroid fours:centroid 1 which place the chip takes for [[centroid_perspective]], by the samples that are covered
+four-lines fours:lines4 1 lines of four samples: whether they are rectangles with square ends. Mesa only names the rule, no V3D has shown one that was compared
+four-beyond fours:wide4100 1 whether the chip draws, stores and resolves four samples just beyond 4096 pixels
+four-wide fours:wide7680 1 the same up to 7680 pixels across, with a depth and a stencil that a second pass loads again. If it is right, V3DWIDEFOUR can be on by itself
+four-high fours:high7680 1 the same up to 7680 pixels down
+
+# a sampler's border in a colour of the program's own: with border-orders right, V3DBORDER may become the ordinary answer
+border-orders borders:orders 1 whether a V3D puts the border's words through the texture's swizzle, as Mesa's source has it: RGBA, BGRA and turned views of both, by five samplers in one pass and in kernels
+border-ranges borders:ranges 1 the border of formats with a sign, of floats beyond 1 and of sRGB, also mixed with pixels
+border-numbers borders:numbers 1 the border of whole numbers
+border-depths borders:depths 1 the border of depths, read and compared
+border-floats borders:floats 1 the border where the program mixes the pixels of 32-bit floats itself
+
+# each pixel format, as tools/formats.sh has it; "right" is the V3D in software, which is this Mac's GPU within the steps that formats.m allows
+formats-changed formats:changed 1 formats that a kernel or a pass changes from one into another in the texture's own memory (tier 2)
+formats-written formats:written 1 what kernels write into each format
+formats-drawn formats:drawn 1 what passes store into each format
+formats-blended formats:blended 1 blending in each format
+formats-elements formats:elements 1 pixels of a buffer's texture
+formats-read formats:read 1 what is read from each format, by place and with a filter
+formats-between formats:between 1 values between two steps of a format
+
+# tables of functions (V3DC_FUNCTION_TABLES): a branch to a place out of a register
+tables-one tables 1 a table whose function is the same for all threads that run together: whether a program can branch to a place in a register at all
+tables-many tables 1 threads that run together and call different functions of a table, in a loop, with one that takes from a texture and one that calls another

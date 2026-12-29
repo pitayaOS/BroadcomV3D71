@@ -1,0 +1,60 @@
+# what tools/protocols.sh knows of the driver: <pattern of "name | answer | last line of the log"> <tab> <kind, see KINDS in protocols.py> <tab> <why>. The first line that fits counts.
+^MTLDataType\S+ +in an argument buffer \| ENDS THE	forbidden	no such thing goes into an argument buffer, and Metal itself ends the program, with this Mac's GPU too (this line counts without this Mac's GPU only)
+# -- Metal 4
+^MTL4MachineLearning|^MTL4\S* new?MachineLearning|machineLearningCommandEncoder|newMachineLearningPipelineState	missing	Metal 4: networks run by an encoder of their own
+^MTL4\S*Encoder.*(cceleration)	cannot	ray tracing: V3D has no unit for it (a walk through memory by a kernel would be very slow, and is not planned)
+^MTL4	missing	Metal 4: queues, command buffers, allocators, encoders, argument tables, compiler, archives, counter heaps, feedback
+^MTLDevice (newCommandAllocator|newMTL4CommandQueue|newCommandBuffer|newArgumentTable|newCompiler|newArchiveWithURL|newPipelineDataSetSerializer|newCounterHeap|sizeOfCounterHeapEntry|functionHandleWithBinaryFunction)	missing	Metal 4: what makes its objects
+^MTLGPUFamilyMetal4|barrierAfterQueueStages	missing	Metal 4: the family; the barrier between encoders that Metal 3 got with it (it does nothing here, as jobs run in their order, and only the log says so)
+^MTL(TextureViewPool|ResourceViewPool)|newTextureViewPool	missing	pools of texture views (Metal 4, but Metal 3's argument buffers may use them too)
+^MTLTensor|[tT]ensor	missing	tensors: the objects, their bytes, copies, and functions that take them
+Unspecialized|newRenderPipelineDescriptorForSpecialization	missing	Metal 4: a pipeline whose blending and formats are given later
+# -- ray tracing
+cceleration|ntersection|^MTLDevice supports(Raytracing|PrimitiveMotionBlur)|ray tracing	cannot	ray tracing: V3D has no unit for it (a walk through memory by a kernel would be very slow, and is not planned)
+# -- sparse, rates, places of samples
+[sS]parse|resourceStateCommandEncoder|^MTLResourceStateCommandEncoder|TextureAccessCounters	missing	sparse textures and buffers, with a heap or placed by the program: every texture has all of its memory (whether a V3D's page table can do it was not tried)
+^MTLRasterizationRateMap|asterizationRateMap|map of the drawing rate	cannot	maps of the drawing rate: V3D draws all of a picture alike (the whole picture could be drawn in several viewports)
+areProgrammableSamplePositionsSupported	cannot	places of samples of the program's own: V3D has fixed ones
+aster_order_group|areRasterOrderGroupsSupported	cannot	buffers and textures written in the order of what is drawn: V3D keeps no such order for memory
+post_depth_coverage	missing	the mask after the early depth test (nobody asked a V3D)
+124 values|, 2 views|supportsVertexAmplificationCount [48]	cannot	V3D hands over 64 values from a vertex to a fragment function; two views are drawn, more only the family Apple7 promises
+atomics of 64 bits	cannot	atomics of 64 bits: V3D's have 32
+# -- functions
+promises: (64|128) textures	missing	more than 32 textures in one function
+tier 2: |argumentBuffersSupport	missing	argument buffers of tier 2: textures behind pointers, chosen among many buffers, put into a buffer by a function
+ReadWriteTexture|readWriteTextureSupport	missing	tier 2 of textures that are read and written: all of its formats work in software, the device still says tier 1
+vertex_value	missing	a triangle's values at each of its corners (Apple10)
+functions that call themselves	missing	functions that call themselves
+functions called through a table, from	missing	a pipeline that calls through a table before any function was given to it
+draw of (a mesh|patches)	missing	draws of patches and of meshes that a function writes into a list
+^MTLIndirectRenderCommand draw(Indexed)?Patches|^MTLIndirectCommandTypeDraw(Indexed)?Patches 	missing	draws of patches in a list of commands
+^MTLRenderPipelineState newRenderPipelineStateWithBinaryFunctions	missing	Metal 4's way to add functions to a pipeline that draws
+^MTLBinaryArchive add(Library|Function)WithDescriptor	missing	functions compiled apart and stitched libraries in an archive
+sampleCountersInBuffer	missing	times taken between two draws, dispatches or copies: refused, and the device says so (supportsCounterSampling)
+# -- memory and sizes
+a buffer of (2048|4096) MiB|^MTLDevice maxBufferLength|texture buffer of 256 million	missing	one buffer of more than 1 GiB; a texture buffer of 268,435,456 texels, one more than it takes
+^a texture: (1D|2D|cube|3D).*to be drawn into	missing	drawing into textures of more than 7680 a side (V3D: in two passes or more)
+^a texture: cube	missing	cubes of more than 7680 a side (the device tells 4096)
+^MTLDevice maxThreadsPerThreadgroup	missing	the device says 256 threads a side, pipelines go up to 1024 where a function or its descriptor names them
+^maxTotalThreadsPerThreadgroup 2048	other	a pipeline is made and says 1024; Apple's is nil with an error
+# -- families
+^MTLGPUFamily(Apple[4-9]|Common3|Metal3)	missing	families answered NO, and what they promise that is missing stands in the lines above
+# -- formats
+(B5G6R5|A1BGR5|ABGR4|BGR5A1)Unorm (read and )?written|(GBGR|BGRG)422 (written|read and written|with smaller)	forbidden	Apple's table gives the four packed formats of 16 bits and the two of films no writing by a function (this Mac's GPU was only asked for a pipeline)
+(Uint|Sint) with smaller levels made	forbidden	whole numbers cannot be mixed: Metal's checks refuse smaller levels of them (this Mac's GPU was not asked)
+8 samples	forbidden	8 samples a pixel: no Mac with Apple's chip has them either
+\(after macOS 26\.5\)	missing	what came after macOS 26.5: textures with three channels, more kinds of tensors, the progress of kernels. The system on the Pi does not ask for it
+read and written by a function \| yes	other	it works; this Mac's GPU was only asked for its tier
+# -- nothing to give, or no object of the kind in this program
+^MTL(Drawable|FunctionLog|FunctionLogDebugLocation|CommandBufferEncoderInfo|IOScratchBuffer|IOScratchBufferAllocator|ObjectPayloadBinding) 	untried	no such object here: drawables (tools/frame.sh), logs of functions, states of encoders (tools/calls.m), scratch buffers of the program's own, bindings of object functions
+# -- another answer
+gpuResourceID|gpuAddress|registryID|heapOffset|currentAllocatedSize|recommendedMaxWorkingSetSize|^MTLDevice (name|queryTimestampFrequency)|maxArgumentBufferSamplerCount|maximumConcurrentCompilationTaskCount|heapTextureSizeAndAlign	other	numbers and names that belong to a GPU
+^MTL(Compute|Render)PipelineState (maxTotalThreads|threadExecutionWidth|imageblock|objectThreadExecutionWidth|meshThreadExecutionWidth)	other	widths of this GPU; 0 for what a pipeline does not have, where Apple's gives a number all the same
+minimumTextureBufferAlignment	other	64 bytes, which is what V3D's textures over buffers want
+^MTLIndirect(Compute|Render)Command .* \| done, completed, (counted|drawn)	other	it works; this Mac's GPU was not given the job
+^MTLResidencySet (request|end)Residency	other	nothing to do: all memory is always there
+^MTLIOCommandBuffer tryCancel	other	the reading was given up before it began, as asked; this Mac's was quicker
+^a buffer of (256|512|1024) MiB	other	it is made
+atomics on a cube	other	made here; this Mac's GPU, of the family Apple9, has none
+^MTLDevice functionHandleWithFunction	other	nil here and there: Metal has it for functions that are compiled already
+\| not called \|	untried	this program has nothing to give (this line counts without this Mac's GPU only)

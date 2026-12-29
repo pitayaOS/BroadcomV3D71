@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<!-- Copyright 2026 Alex Garcia -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<canvas id="canvas" width="64" height="64"></canvas>
+<div style="filter: blur(3px); background: linear-gradient(red, blue); width: 200px; height: 200px; border-radius: 20px">text</div>
+<script>
+// What pages do with the GPU: contexts for WebGL as they are when a page says nothing, and a step for each of WebGPU's kinds of work.
+// Each fault is a line that begins with "wrong". go() answers with their number. `ours`: the device is the plug-in's.
+let faults = 0;
+const wrong = what => { console.log('wrong ' + what); faults++; };
+
+function webgl() {
+    for (const name of ['webgl', 'webgl2']) {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 64;
+        const gl = canvas.getContext(name);
+        if (gl === null) {
+            wrong('no context for ' + name);
+            continue;
+        }
+        gl.clearColor(0, 1, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const pixel = new Uint8Array(4);
+        gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        const software = /SwiftShader|Software/.test(gl.getParameter((gl.getExtension('WEBGL_debug_renderer_info') || {}).UNMASKED_RENDERER_WEBGL || gl.RENDERER));
+        if (gl.getError() !== 0 || gl.isContextLost() || software) {
+            wrong(name + (software ? ' is drawn in software' : ' has an error or lost its context'));
+        }
+    }
+}
+
+const kVertices = `struct V { @builtin(position) p: vec4f, @location(0) t: vec2f, @location(1) @interpolate(flat) k: u32 };
+    @vertex fn v(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> V {
+        var q = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3)); return V(vec4f(q[i % 3], .5, 1), q[i % 3] * .5 + .5, i + n); }`;
+const kPlain = '@fragment fn f(i: V) -> @location(0) vec4f { return vec4f(i.t, f32(i.k), 1); }';
+
+async function webgpu(ours) {
+    const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
+    if (!adapter) {
+        wrong('no adapter for WebGPU');
+        return;
+    }
+    const d = await adapter.requestDevice();
+    d.addEventListener('uncapturederror', event => wrong('WebGPU: ' + event.error.message));
+    d.lost.then(info => { if (info.reason !== 'destroyed') { wrong('WebGPU lost its device: ' + info.message); } });
+    const { COPY_SRC, COPY_DST, STORAGE, UNIFORM, INDIRECT, MAP_READ, QUERY_RESOLVE } = GPUBufferUsage;
+    const { RENDER_ATTACHMENT, TEXTURE_BINDING, STORAGE_BINDING } = GPUTextureUsage;
+
+    // `fails`: the step has to end in an error that the page is told of
+    const step = async (name, does, fails = false) => {
+        for (const kind of ['validation', 'internal', 'out-of-memory']) {
+            d.pushErrorScope(kind);
+        }
+        let error = null;
+        try {
+            const encoder = d.createCommandEncoder();
+            await does(encoder);
+            d.queue.submit([encoder.finish()]);
+            await d.queue.onSubmittedWorkDone();
+        } catch (thrown) {
+            error = thrown;
+        }
+        for (let i = 0; i < 3; i++) {
+            error = (await d.popErrorScope()) || error;
+        }
+        if ((error !== null) !== fails) {
+            wrong('WebGPU, ' + name + ': ' + (error ? String(error.message).slice(0, 300) : 'no error'));
+        }
+    };
+    const texture = (format, sampleCount, usage, size = [64, 64]) => d.createTexture({ size, format, sampleCount, usage });
+    const pipeline = (fragment, { samples = 1, depth } = {}) => {
+        const module = d.createShaderModule({ code: kVertices + fragment });
+        return d.createRenderPipelineAsync({
+            layout: 'auto', vertex: { module, entryPoint: 'v' }, fragment: { module, entryPoint: 'f', targets: [{ format: 'rgba8unorm' }] },
+            multisample: { count: samples }, depthStencil: depth ? { format: depth, depthWriteEnabled: true, depthCompare: 'always' } : undefined,
+        });
+    };
+    const pass = (encoder, into, resolved, depth, more = {}) => encoder.beginRenderPass({
+        colorAttachments: [{ view: into.createView(), resolveTarget: resolved && resolved.createView(), loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: depth && { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store', stencilLoadOp: 'clear', stencilStoreOp: 'store' },
+        ...more,
+    });
+    const group = (made, ...resources) => d.createBindGroup({ layout: made.getBindGroupLayout(0), entries: resources.map((resource, binding) => ({ binding, resource })) });
+    const compute = code => d.createComputePipelineAsync({ layout: 'auto', compute: { module: d.createShaderModule({ code }) } });
+    const dispatch = (encoder, made, bound, ...groups) => {
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(made);
+        pass.setBindGroup(0, bound);
+        pass.dispatchWorkgroups(...groups);
+        pass.end();
+    };
+    const draw = (encoder, made, bound, ...attachments) => {
+        const drawing = pass(encoder, ...attachments);
+        drawing.setPipeline(made);
+        if (bound) {
+            drawing.setBindGroup(0, bound);
+        }
+        drawing.draw(3, 2);
+        drawing.end();
+    };
+
+    await step('compute', async encoder => {
+        const made = await compute(`@group(0) @binding(0) var<storage, read_write> a: array<atomic<u32>>; @group(0) @binding(1) var<uniform> u: vec4u;
+            var<workgroup> w: array<u32, 16>; @compute @workgroup_size(8, 2) fn main(@builtin(global_invocation_id) i: vec3u,
+            @builtin(local_invocation_index) l: u32) { w[l] = i.x; workgroupBarrier(); atomicAdd(&a[i.x], w[(l + 1) % 16] + arrayLength(&a) + u.x); }`);
+        const buffer = d.createBuffer({ size: 256, usage: STORAGE | COPY_SRC }), uniform = d.createBuffer({ size: 16, usage: UNIFORM | COPY_DST });
+        const out = d.createBuffer({ size: 256, usage: MAP_READ | COPY_DST });
+        d.queue.writeBuffer(uniform, 0, new Uint32Array([7, 0, 0, 0]));
+        dispatch(encoder, made, group(made, { buffer }, { buffer: uniform }), 4);
+        encoder.copyBufferToBuffer(buffer, 0, out, 0, 256);
+    });
+    await step('a draw', async encoder => {
+        const into = texture('rgba8unorm', 1, RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC);
+        draw(encoder, await pipeline(kPlain), null, into);
+        encoder.copyTextureToBuffer({ texture: into }, { buffer: d.createBuffer({ size: 65536, usage: MAP_READ | COPY_DST }), bytesPerRow: 256 }, [64, 64]);
+    });
+    await step('four samples with a depth', async encoder => {
+        const depth = 'depth24plus-stencil8';
+        draw(encoder, await pipeline(kPlain, { samples: 4, depth }), null, texture('rgba8unorm', 4, RENDER_ATTACHMENT), texture('rgba8unorm', 1, RENDER_ATTACHMENT),
+             texture(depth, 4, RENDER_ATTACHMENT));
+    });
+    await step('textures that are sampled, one of four samples', async encoder => {
+        const made = await pipeline(`@group(0) @binding(0) var a: texture_2d<f32>; @group(0) @binding(1) var s: sampler; @group(0) @binding(2) var m: texture_multisampled_2d<f32>;
+            @fragment fn f(i: V) -> @location(0) vec4f { return textureSample(a, s, i.t) + textureLoad(m, vec2i(i.t * 9), 2); }`);
+        const one = texture('rgba8unorm', 1, TEXTURE_BINDING | GPUTextureUsage.COPY_DST), four = texture('rgba8unorm', 4, TEXTURE_BINDING | RENDER_ATTACHMENT);
+        draw(encoder, made, group(made, one.createView(), d.createSampler({ minFilter: 'linear' }), four.createView()), texture('rgba8unorm', 1, RENDER_ATTACHMENT));
+    });
+    await step('a bundle', async encoder => {
+        const bundle = d.createRenderBundleEncoder({ colorFormats: ['rgba8unorm'] });
+        bundle.setPipeline(await pipeline(kPlain));
+        bundle.draw(3);
+        const drawing = pass(encoder, texture('rgba8unorm', 1, RENDER_ATTACHMENT));
+        drawing.executeBundles([bundle.finish()]);
+        drawing.end();
+    });
+    await step('an indirect draw', async encoder => {
+        const counts = d.createBuffer({ size: 32, usage: INDIRECT | COPY_DST });
+        d.queue.writeBuffer(counts, 0, new Uint32Array([3, 1, 0, 0]));
+        const made = await pipeline(kPlain), drawing = pass(encoder, texture('rgba8unorm', 1, RENDER_ATTACHMENT));
+        drawing.setPipeline(made);
+        drawing.drawIndirect(counts, 0);
+        drawing.end();
+    });
+    await step('textures that are written', async encoder => {
+        const made = await compute(`@group(0) @binding(0) var a: texture_storage_2d<rgba8unorm, write>; @group(0) @binding(1) var b: texture_storage_2d<r32float, read_write>;
+            @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) i: vec3u) { textureStore(a, i.xy, vec4f(1)); textureStore(b, i.xy, textureLoad(b, i.xy) + 1); }`);
+        dispatch(encoder, made, group(made, texture('rgba8unorm', 1, STORAGE_BINDING).createView(), texture('r32float', 1, STORAGE_BINDING).createView()), 8, 8);
+    });
+    await step('an occlusion query', async encoder => {
+        const querySet = d.createQuerySet({ type: 'occlusion', count: 2 }), made = await pipeline(kPlain);
+        const drawing = pass(encoder, texture('rgba8unorm', 1, RENDER_ATTACHMENT), undefined, undefined, { occlusionQuerySet: querySet });
+        drawing.setPipeline(made);
+        drawing.beginOcclusionQuery(0);
+        drawing.draw(3);
+        drawing.endOcclusionQuery();
+        drawing.end();
+        encoder.resolveQuerySet(querySet, 0, 2, d.createBuffer({ size: 16, usage: QUERY_RESOLVE | COPY_SRC }), 0);
+    });
+    await step('the number and the mask of samples', async encoder => {
+        const made = await pipeline(`@fragment fn f(i: V, @builtin(sample_index) s: u32, @builtin(sample_mask) m: u32) -> @location(0) vec4f {
+            return vec4f(f32(s), f32(m), i.t); }`, { samples: 4 });
+        draw(encoder, made, null, texture('rgba8unorm', 4, RENDER_ATTACHMENT));
+    });
+    // WebGPU promises 8192; the driver has 7680
+    await step('a picture of 7680 pixels', async encoder => draw(encoder, await pipeline(kPlain), null, texture('rgba8unorm', 1, RENDER_ATTACHMENT, [7680, 16])));
+    await step('a picture of 8192 pixels, which the driver has not', async encoder =>
+        draw(encoder, await pipeline(kPlain), null, texture('rgba8unorm', 1, RENDER_ATTACHMENT, [8192, 16])), ours);
+}
+
+async function go(ours) {
+    webgl();
+    await webgpu(ours);
+    return faults;
+}
+</script>

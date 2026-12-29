@@ -1,0 +1,25 @@
+# The differences that are known, for tools/soft.sh: "<picture> <the most pixels or numbers that may be apart, any, or refused> <why>". One that is alike now is told, and its line goes.
+# The numbers are of an Apple M4 Max with macOS 27.2 on one side and the plug-in with the GPU in software on the other. With another Mac or another macOS more or fewer may be apart.
+
+# ---- of the driver: what it refuses
+own:bytes 7440 a V3D gives numbers of 4, 5, 6 and 10 bits a channel as 16-bit floats even where 32 bits are asked for, and cuts a place between two pixels (seen on the chip, tools/visit): the promise of compiler/exact.c does not hold there, and its programs have to round the numbers themselves
+own:curved 5510 the same with pictures on sRGB's curve: the chip has their numbers as 16-bit floats
+
+# ---- of the GPU in software, or of nobody
+mps:MPSImageReduceRowMean:rgb10a2 32 the mean of the alphas is 5/6, midway between two of the four values that two bits hold: the last bit of the sum decides, 2/3 here and 1 with Apple's GPU
+mps:MPSImageReduceColumnMean:rgb10a2 32 the mean of the alphas is 5/6, midway between two of the four values that two bits hold: the last bit of the sum decides, 2/3 here and 1 with Apple's GPU
+scn:slanted 160 the GPU in software leaves out what an anisotropic filter does beyond two levels
+scn:surrounded 200 the GPU in software leaves out what an anisotropic filter does beyond two levels
+scn:bright 60 a corner of a very bright shape has its light in 13 pixels around it, and is one pixel that one GPU draws and the other does not
+ci:CIEdgeWork 1000 a threshold in the function: which side of it a pixel falls to hangs on the last bit of a filter's result (Apple's GPU: steps of 1/255 where the one in software has 1/256)
+ci:CICannyEdgeDetector 530 a threshold in the function: which side of it a pixel falls to hangs on the last bit of a filter's result (Apple's GPU: steps of 1/255 where the one in software has 1/256)
+ci:CIColorCube 3710 a V3D counts the way between two pixels in 256ths and leaves out the rest (seen on the chip, tools/visit), where Apple's GPU takes the nearest: one part of 256 between the two colours of this small table, in dark colours
+ci:CIColorCubeWithColorSpace 3710 a V3D counts the way between two pixels in 256ths and leaves out the rest (seen on the chip, tools/visit), where Apple's GPU takes the nearest: one part of 256 between the two colours of this small table, in dark colours
+ci:CIColorCubesMixedWithMask 3710 a V3D counts the way between two pixels in 256ths and leaves out the rest (seen on the chip, tools/visit), where Apple's GPU takes the nearest: one part of 256 between the two colours of this small table, in dark colours
+ci:CIColorCurves 2260 a V3D counts the way between two pixels in 256ths and leaves out the rest (seen on the chip, tools/visit), where Apple's GPU takes the nearest: one part of 256 between two colours of the table
+ci:CIComicEffect 80 a V3D counts the way between two pixels in 256ths and leaves out the rest (seen on the chip, tools/visit), where Apple's GPU takes the nearest: and the function has thresholds
+ci:CIHexagonalPixellate 50 a V3D counts the way between two pixels in 256ths and leaves out the rest (seen on the chip, tools/visit), where Apple's GPU takes the nearest: the edge of a cell
+ci:CISunbeamsGenerator 30 a V3D counts the way between two pixels in 256ths and leaves out the rest (seen on the chip, tools/visit), where Apple's GPU takes the nearest: noise out of a picture, multiplied
+mps:MPSImageNormalizedHistogram:rgb10a2 6 a V3D gives 10 bits a channel as a 16-bit float, and at the edge of a bin that is another bin (seen on the chip for own:bytes, tools/visit): as own:bytes
+ci:CIGlassDistortion 2000 the last bit of a filter's result (Apple's GPU: steps of 1/255 where the one in software has 1/256), multiplied by the function into a place to read from
+mfx:hdr 1100 1,012 of 16,384 pixels: Apple's GPUs calculate halves in 16 bits, ours in 32

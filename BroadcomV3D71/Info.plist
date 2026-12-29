@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>BroadcomV3D71</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>IOClass</key>
+			<string>BroadcomV3D71Accelerator</string>
+			<key>IONameMatch</key>
+			<string>brcm,2712-v3d</string>
+			<key>IOProviderClass</key>
+			<string>IOPlatformDevice</string>
+			<key>IOUserClientClass</key>
+			<string>BroadcomV3D71UserClient</string>
+			<key>MetalPluginClassName</key>
+			<string>BroadcomV3D71Device</string>
+			<key>MetalPluginName</key>
+			<string>BroadcomV3D71MTLDriver</string>
+		</dict>
+	</dict>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.apple.iokit.IOGraphicsFamily</key>
+		<string>600</string>
+		<key>com.apple.iokit.IOSurface</key>
+		<string>1.0</string>
+		<key>com.apple.kpi.bsd</key>
+		<string>25.0</string>
+		<key>com.apple.kpi.iokit</key>
+		<string>25.0</string>
+		<key>com.apple.kpi.libkern</key>
+		<string>25.0</string>
+		<key>com.apple.kpi.mach</key>
+		<string>25.0</string>
+		<key>com.apple.kpi.unsupported</key>
+		<string>25.0</string>
+	</dict>
+	<key>OSBundleRequired</key>
+	<string>Root</string>
+</dict>
+</plist>

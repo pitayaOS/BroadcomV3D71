@@ -1,0 +1,9 @@
+/build/
+# rules of your own for your Pi, which tools/pi.sh reads
+/tools/pi-own.sh
+/DerivedData/
+xcuserdata/
+.DS_Store
+*.orig
+*.rej
+__pycache__/
