@@ -18,7 +18,7 @@ libunwind.h, which Mesa includes, refuses them, and LLVM would have to be built 
 The file has to be signed after this.
 
 And for both parts: a file with an instruction of those that Apple's compiler takes for granted on arm64 and a Cortex-A76 has not is
-refused. LLVM's own hash had four eor3 (SHA3), which 2,318 of 3,800 of macOS's functions ran through as they were read; tools/compiler.sh
+refused. LLVM's own hash has four eor3 (SHA3), which more than half of macOS's functions run through as they are read; tools/compiler.sh
 compiles that file apart."""
 import array
 import struct

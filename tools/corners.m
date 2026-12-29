@@ -325,9 +325,9 @@ int main(int argc, const char *argv[])
         [root addSublayer:ground];
         const double radius = atof(getenv("CORNERSRADIUS") ?: "26");
         // (1021 x 637: the picture that Core Animation of macOS 27.3 keeps of it is 3 larger each way, and its textures are of whole 64 pixels. Then the pass is as large as the texture,
-        // as all of them are under 26.5: 1200 x 720, 740 x 625, 935 x 598 were recorded.)
+        // as all of them are under 26.5: 1200 x 720, 740 x 625 and 935 x 598 are such sizes.)
         Window *photos = window(CGRectMake(120, 86, 1021, 637), 0.14, radius), *pi = window(CGRectMake(351, 128, 640, 500), 0.16, radius), *settings = window(CGRectMake(700, 400, 640, 460), 0.15, radius);
-        if (w == 3840) { // the windows of the photo of 27 December 2026
+        if (w == 3840) { // a screen of 3840 x 2160: windows of sizes that they have there
             photos = window(CGRectMake(1320, h - 286 - 720, 1200, 720), 0.14, radius);
             pi = window(CGRectMake(1550, h - 327 - 625, 740, 625), 0.16, radius);
             settings = window(CGRectMake(1251, h - 1174 - 625, 723, 625), 0.15, radius);

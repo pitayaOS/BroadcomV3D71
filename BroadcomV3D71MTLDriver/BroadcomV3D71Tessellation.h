@@ -10,7 +10,7 @@
 //  says which patches follow each other with one pattern: a run, for the GPU one draw whose instances are patches. Here are numbers
 //  alone, nothing of Metal's and nothing of the GPU's: it can be tried without a GPU (tools/tessellation.sh).
 //
-//  How a patch is divided was learned from what an Apple M4 Max draws, and is the same in every bit for the 15,318 patches compared.
+//  A patch is divided as an Apple M4 Max does it, the same in every bit for the patches that tools/tessellation.sh compares.
 //  Only the order of a pattern's triangles is another one.
 //
 

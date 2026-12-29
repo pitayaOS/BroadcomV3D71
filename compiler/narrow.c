@@ -3,7 +3,7 @@
 
 /* narrow.c: bytes and 16-bit numbers beside each other come with one lookup.
  *
- * The TMU gives a lane one number of 8 or 16 bits in a lookup, or up to four words, in the same time. So the three bytes of a pixel took three lookups, and a row of five
+ * The TMU gives a lane one number of 8 or 16 bits in a lookup, or up to four words, in the same time. So the three bytes of a pixel would take three lookups, and a row of five
  * 16-bit pixels five. Here such a row is read as the words that it lies in, and shifted to where it begins:
  *
  *	word j of the row = (w[j] >> s) | (w[j + 1] << (32 - s)),	s = 8 * (the row's address & 3)

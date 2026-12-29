@@ -117,7 +117,7 @@ BOOL BroadcomV3D71IsOn(const char *variable, const char *argument)
 - (instancetype)initWithAcceleratorPort:(io_registry_entry_t)port
 {
     // Metal's base class first, whatever comes: its -dealloc cannot take an object that its -init has not seen, and the program
-    // ends there (WindowServer did).
+    // ends there (WindowServer too).
     struct BroadcomV3D71Info info = {0};
     self = [self initWithInfo:&info];
     if (self == nil) {
@@ -304,7 +304,7 @@ static NSString *dueNow(NSString *text)
 
 /// What Metal hands out for this device: the device itself, or what a layer above put around it. MTLCopyDeviceForRegistryID()
 /// answers with it, and with nil when there is none, as Metal's own class for devices without Apple's kernel part does. The
-/// login window's process, which uses VFX, ended over that nil on a Pi as soon as it was to show
+/// login window's process, which uses VFX, ends over that nil as soon as it is to show
 /// the picture of a user.
 - (id)_deviceWrapper
 {
@@ -327,7 +327,7 @@ static NSString *dueNow(NSString *text)
 }
 
 /// The limits and the families of Metal's base class come from it. Metal's layer for checks (macOS 27.2's; 26.5's does not ask) counts the residency sets of a
-/// command buffer by it when it is committed: 32 for Mac2's, and none for Mac1's, with which it ended a program that had one.
+/// command buffer by it when it is committed: 32 for Mac2's, and none for Mac1's, with which it ends a program that has one.
 - (NSUInteger)featureProfile
 {
     return isLayer(__builtin_return_address(0)) ? kFeatureProfileMac2 : kFeatureProfileMac1;
@@ -572,7 +572,7 @@ static uint64_t memorySize(void)
                                                              error:(NSError **)error
 {
     // A copy, as the ones with a handler have: to ask a descriptor for its vertexDescriptor or linkedFunctions gives it empty ones, and it is not
-    // equal to what it was. Apple's OpenGL looks its own pipelines up by descriptor, and made the one that resolves samples anew for each frame.
+    // equal to what it was. Apple's OpenGL looks its own pipelines up by descriptor, and would make the one that resolves samples anew for each frame.
     return [self renderPipelineWithDescriptor:[descriptor copy] meshes:nil options:options reflection:reflection told:BroadcomV3D71TellsCaller() error:error];
 }
 
@@ -820,7 +820,7 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
 
 // Metal's own forms without options, which the public headers do not name: _MTLDevice's answer nil without asking the device
 // (macOS 26.5's Core Animation makes its compute pipelines so, one of which finds whether the menu bar and the glass
-// over a backdrop are light or dark; WindowServer stopped on the nil)
+// over a backdrop are light or dark; WindowServer stops on a nil)
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor error:(NSError **)error
 {
     return [self newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:NULL error:error];
@@ -1103,7 +1103,7 @@ id BroadcomV3D71Lacks(BroadcomV3D71Device *device, NSString *what, NSError **err
 }
 
 // Functions that others call through a pointer, compiled apart. Metal's own way asks -compiler and calls nobody when that has no answer:
-// whoever waits for the handler waited for ever. Here they are compiled with the pipeline that they are linked to: there is nothing to do before that.
+// whoever waits for the handler waits for ever. Here they are compiled with the pipeline that they are linked to: there is nothing to do before that.
 
 - (void)compileVisibleFunction:(id)function withDescriptor:(id)descriptor completionHandler:(void (^)(NSError *))handler
 {
@@ -1188,7 +1188,7 @@ id BroadcomV3D71Lacks(BroadcomV3D71Device *device, NSString *what, NSError **err
 
 /// Whether programs are told that a linear sampler mixes the pixels of 32-bit floats. The texture unit does not (Mesa's v3d says so too),
 /// so a program does it itself where such a texture meets such a sampler (compiler/mixing.c), for whoever asks and for whoever does not.
-/// V3DFLOATMIXING, for tools: 1 or 0. YES, as 61 pictures and all functions of the tests were right on a V3D 7.1.10.
+/// V3DFLOATMIXING, for tools: 1 or 0. YES, as pictures and functions come out right with it on a V3D 7.1.10, as far as this driver's tests go.
 static const BOOL kMixesWideFloats = YES;
 
 static BOOL mixesWideFloats(void)
@@ -1202,7 +1202,7 @@ static BOOL mixesWideFloats(void)
     return mixes;
 }
 
-/// interpolant<> in fragment functions: seen right on V3D 7.1.10, all its ways
+/// interpolant<> in fragment functions: right on a V3D 7.1.10, all its ways
 - (BOOL)supportsPullModelInterpolation
 {
     return YES;
@@ -1261,8 +1261,8 @@ DOES(supportsASTCHDRTextureCompression) // the CPU unpacks these, as it does the
 DOES(supportsPVRTC)
 DOES(supportsMirrorClampToEdgeSamplerMode)
 DOES(supportsBlackOrWhiteSamplerBorderColors)
-/// A border of any colour. It is there (BroadcomV3D71BorderWords()), but no V3D has shown it yet, and Apple's OpenGL, which asks, mixes such a border into the picture itself if it hears
-/// NO, as it does with ours up to now. V3DBORDER=1: YES
+/// A border of any colour. It is there (BroadcomV3D71BorderWords()), but it is untried on a V3D, and Apple's OpenGL, which asks, mixes such a border into the picture itself if it hears
+/// NO, which is the answer. V3DBORDER=1: YES
 - (BOOL)supportsCustomBorderColor
 {
     static dispatch_once_t once;
@@ -1328,7 +1328,7 @@ DOES(supportsQueryTextureLOD)
 DOES(supportsShaderMinLODClamp)
 DOES(supportsStencilFeedback) // a fragment function's own stencil
 DOES(supportsSRGBwrites)
-// what follows the families in Metal's base class, so that WindowServer and other programs heard two answers of one GPU
+// what follows the families in Metal's base class, so that WindowServer and other programs would hear two answers of one GPU
 DOES(supportsBufferlessClientStorageTexture) // -newTiledTextureWithBytesNoCopy:..., by which Core Animation uploads a layer's picture
 DOES(supportsMutableTier1ArgumentBuffers) // an argument buffer is read when its job runs, not when it is set
 DOES(supportsTextureOutOfBoundsReads) // 0 comes from there: tools/functions.py, line_beyond_read and line_beyond_2d
@@ -1355,7 +1355,7 @@ HAS_NOT(supportsOpenCLTextureWriteSwizzles)
 HAS_NOT(supportsDepthClipModeClampExtended)
 HAS_NOT(supportsHeapAccelerationStructureAllocation)
 HAS_NOT(supportsPrimitiveMotionBlur)
-// Nobody is known to ask these but Metal's own checks and tools, and nothing shows that a V3D does what they promise. They were YES by the family.
+// Nobody is known to ask these but Metal's own checks and tools, and nothing shows that a V3D does what they promise. By the family they would be YES.
 HAS_NOT(isFixedLinePointFillDepthGradientSupported) // a slope's share of the depth bias, on triangles that are drawn as lines
 HAS_NOT(supportsFixedLinePointFillDepthGradient)
 HAS_NOT(supportsFloat16InfNanFiltering)
@@ -1476,7 +1476,7 @@ HAS_NOT(supportsRayTracingPerPrimitiveData)
     return MTLReadWriteTextureTier1;
 }
 
-/// NO if the boot arguments say v3dfamilies=0: programs then hear of Common1 alone and of no patches, as before both were compared on a V3D
+/// NO if the boot arguments say v3dfamilies=0: programs then hear of Common1 alone and of no patches
 static BOOL promisesMuch(void)
 {
     char arguments[1024] = "";
@@ -1563,7 +1563,7 @@ static BOOL isLayer(const void *caller)
     return isIn(caller, "/MetalTools");
 }
 
-/// What a program may count on. WindowServer gets what Metal's profile for the Mac says, as it has drawn its frames with on a Pi.
+/// What a program may count on. WindowServer gets what Metal's profile for the Mac says, with which it draws its frames.
 /// Core Animation there takes surfaces of the kind b3a8, which small widgets are drawn into, only from a device of Apple3, and nothing
 /// else of that family is known to be asked for there but pipelines that draw into such surfaces. With a NO the widgets are empty.
 /// Any other program gets Common1; and, where promisesFamilies() says so, what programs ask for before they use Metal at all: ANGLE (WebGL),

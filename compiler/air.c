@@ -1487,7 +1487,7 @@ group_in_grid(nir_builder *b)
  *
  * The GPU runs 16 threads at once: these are a SIMD group, and four in a row of them a quad group, the pixels of a square of two by
  * two for a fragment function. A threadgroup's threads go to its SIMD groups in the order of their index in it, and the last may have
- * fewer than 16. What Apple's GPUs say of such a group was read from one: the threads it could have, not those it has. */
+ * fewer than 16. Apple's GPUs say of such a group the threads it could have, not those it has. */
 
 /* What a function is told of its SIMD groups and quad groups; and, of a kernel that uses them on a grid whose edge cuts threadgroups,
  * where its threads are. NULL: something else. */
@@ -2611,7 +2611,7 @@ store_apart(struct translator *t, const struct value *pointer, nir_def *value, L
 }
 
 /* A single truth in memory, which has a byte there: LLVM makes one of a variable of threadgroup memory that never gets but one value. NULL: `type` is
- * something else. (Of a vector of them each has a bit; that has not been seen.) */
+ * something else. (Of a vector of them each has a bit; none is known to be there.) */
 static LLVMTypeRef
 byte_of_truth(struct translator *t, LLVMTypeRef type)
 {
@@ -3388,7 +3388,7 @@ image_put(struct translator *t, const struct value *texture, nir_def *where, nir
 	}
 	const uint32_t metal = t->out->formats[texture->buffer] = written_format(t, texture->buffer, texture->type);
 	/* Through a view that gives the channels in another order, a channel of the texture gets the first of the four numbers that the view reads
-	 * from it, and its own if there is none (all 1,296 orders tried on a Mac's GPU) */
+	 * from it, and its own if there is none (so a Mac's GPU, in all 1,296 orders) */
 	unsigned from[4];
 	for (unsigned c = 0; c < 4; c++) {
 		from[c] = c;
@@ -6458,7 +6458,7 @@ call(struct translator *t, LLVMValueRef i)
 		r = scaled(b, nir_fmul(b, a[0], nir_ishl_imm(b, nir_iadd_imm(b, under, 127), 23)), e);
 	}
 	else if (starts(name, "air.pack.unorm.rgb565") && n == 1 && a[0]->num_components == 3) {
-		/* as Metal packs it (seen on a Mac's GPU): the first in the lowest 5 bits, the second in the 6 above, the third in the
+		/* as Metal packs it (on a Mac's GPU): the first in the lowest 5 bits, the second in the 6 above, the third in the
 		 * top 5, each rounded to the nearest */
 		nir_def *c = nir_fsat(b, a[0]);
 		nir_def *first = nir_f2u32(b, nir_fround_even(b, nir_fmul_imm(b, nir_channel(b, c, 0), 31.0)));

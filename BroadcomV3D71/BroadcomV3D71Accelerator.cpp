@@ -44,6 +44,8 @@ BroadcomV3D71Accelerator::init(OSDictionary *properties)
     return _windows.allocateLock() && _memory.allocateLock() && _jobs.allocateLock() && _statistics.allocateLock() && BroadcomV3D71Mapping::budget.allocateLock() && BroadcomV3D71Mapping::wirings.allocateLock() && _holder != nullptr && _comers != nullptr && _statisticsKey != nullptr;
 }
 
+static constexpr char kDrawsWindowServer[] = "GPUDrawsWindowServer"; // for the kernel: tellWhetherItDraws()
+
 bool
 BroadcomV3D71Accelerator::start(IOService *provider)
 {
@@ -75,7 +77,7 @@ BroadcomV3D71Accelerator::start(IOService *provider)
     uint32_t owner = 1;
     PE_parse_boot_argn("v3downer", &owner, sizeof(owner));
     _takesOwn = owner != 0;
-    uint32_t moves = 0; // off until it has run on a Pi: whether a reset brings a hung copy unit back is not known
+    uint32_t moves = 0; // off: untried on a Pi, and whether a reset brings a hung copy unit back is not known
     PE_parse_boot_argn("v3dmoves", &moves, sizeof(moves));
     _jobs.allowCopies(moves != 0); // else the call is refused, too, and not only left out of what info() offers
     _works = !_gpu.isAbsent() && runSelfTest();
@@ -97,10 +99,17 @@ BroadcomV3D71Accelerator::start(IOService *provider)
     _gpu.takeWaits(); // those of the tests above are no program's
     // A GPU that does not work is nobody's: Metal would give it to every program, whose every picture would fail, where without one programs
     // draw with the CPU or say that there is none. The registry still says what it is. (v3dpretend: a virtual machine's, for tests.)
-    // wsmetal=1 is an argument of the changed kernel that this driver needs (README.md): WindowServer stays as Apple made it, and ends without a GPU,
+    // wsmetal=1 is an argument of the changed kernel, for tests (else it goes by GPUDrawsWindowServer): WindowServer stays as Apple made it, and ends without a GPU,
     // again and again, until watchdogd restarts the machine. With a GPU whose jobs all fail the machine can be reached. So it is offered then.
     uint32_t pretends = 0;
     PE_parse_boot_argn("v3dpretend", &pretends, sizeof(pretends));
+    char clients[256] = "";
+    const bool listed = PE_parse_boot_argn("v3dclients", clients, sizeof(clients));
+    uint32_t level = V3DOpens::kMetal;
+    PE_parse_boot_argn("v3dmetal", &level, sizeof(level));
+    _forWindowServer = V3DOpens::toWindowServer(listed ? clients : nullptr, level);
+    setProperty(kDrawsWindowServer, false); // so that it is there in any case, and its absence means another driver
+    tellWhetherItDraws();
     if (_works || pretends != 0 || untouched != 0) {
         // Apple's OpenGL and OpenCL look here for the renderer to use with this GPU: the one that goes through Metal. OpenGL ES, that of iPhone and iPad
         // programs, looks for the second name. Without them OpenGL draws with the CPU, and there is no OpenGL ES: v3dgl=0.
@@ -120,6 +129,19 @@ BroadcomV3D71Accelerator::start(IOService *provider)
         PiError("the GPU does not work: Metal is not told of it");
     }
     return true;
+}
+
+/// For the kernel: true while WindowServer may open this GPU and the GPU works. WindowServer as Apple makes it needs a GPU and ends again and again without one, so whoever starts
+/// it looks here first. It is said before registerService(), and again when a GPU does not come back from a reset, or does later. Not said: whether the plug-in's bundle is on
+/// the disk, which nobody knows before the disk is there (MetalPluginName has its name).
+void
+BroadcomV3D71Accelerator::tellWhetherItDraws()
+{
+    bool draws = _forWindowServer && _works && !_jobs.isBroken();
+    while (__atomic_exchange_n(&_draws, draws, __ATOMIC_ACQ_REL) != draws) {
+        setProperty(kDrawsWindowServer, draws);
+        draws = _forWindowServer && _works && !_jobs.isBroken(); // another thread may have said the other in between: the last look counts
+    }
 }
 
 // The plug-in's name is the personality's MetalPluginName, for the bundle in /Library/GPUBundles. WebKit's GPU process may map no code from there
@@ -478,7 +500,7 @@ BroadcomV3D71Accelerator::allocateTables()
     } else {
         PiError("no memory for binners that run out of it: such a job fails");
     }
-    uint32_t rest = 0; // off until starts with and without it have been compared: V3DGPU::Configuration
+    uint32_t rest = 0; // off: whether it helps is not known: V3DGPU::Configuration
     PE_parse_boot_argn("v3drest", &rest, sizeof(rest));
     _gpu.configure({
         .hub = registers(kHub),
@@ -633,6 +655,7 @@ BroadcomV3D71Accelerator::run(Turn *turn, const char *what)
     IORWLockUnlock(_comers);
     letGo(turn->forgotten);
     tellTheKernel(turn->used);
+    tellWhetherItDraws();
     const BroadcomV3D71DrawResult &result = *turn->result;
     if (result.failed != kBroadcomV3D71DrawDone && result.result != static_cast<uint32_t>(kIOReturnOffline)) {
         // the 1st, 2nd, 4th, 8th ... one: a program can fail at every frame
@@ -709,7 +732,7 @@ BroadcomV3D71WorkLoop::make()
 bool
 BroadcomV3D71Accelerator::addInterrupts(IOService *provider)
 {
-    uint32_t wakes = 0; // off until it has run on a Pi: nothing on a Mac tries it
+    uint32_t wakes = 0; // off: untried on a Pi, and nothing on a Mac tries it
     PE_parse_boot_argn("v3dwakes", &wakes, sizeof(wakes));
     _waker = wakes != 0 ? BroadcomV3D71WorkLoop::make() : nullptr;
     _workLoop = wakes != 0 ? _waker : IOWorkLoop::workLoop();

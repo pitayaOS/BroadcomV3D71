@@ -10,7 +10,7 @@
  *
  * It keeps to the rule of the tools here: what it does not know ends the job with a message, and is never drawn otherwise in silence. Not known: the place across a line.
  * Compressed textures are read by blocks.c, which has the blocks' places and what is in them for itself and not from the driver.
- * Of passes with four samples a pixel each rule says beside it where it is from: Mesa, or pictures of a V3D that were as another GPU's. The mean of four samples may be a step from a V3D's.
+ * Of passes with four samples a pixel each rule says beside it where it is from: Mesa, or pictures of a V3D that are as another GPU's. The mean of four samples may be a step from a V3D's.
  * One thing is drawn otherwise, and it says so once: anisotropic filters (left out). And it does not know what a real V3D minds that draws the right picture here: early tests of depth
  * in the wrong direction, a cache that was not flushed, jobs in a wrong order, sizes of the vertices' memory.
  * It keeps no time, and it is no proof of what the real GPU does where Mesa's descriptions and this file are wrong together. */
@@ -206,14 +206,14 @@ static void packed_into(const struct format *f, const uint32_t c[4], uint8_t *to
 /* V3DSOFTBREAK, to see that a comparison fails: 1: what blends takes the place of what was there, 2: no texture is filtered; 3: the first dispatch ends with an error */
 static int s_breaks;
 struct sampled { /* of a compressed texture `tree` has the levels' sizes in pixels and nothing else that counts */ struct V3D71_TEXTURE_SHADER_STATE t; const struct format *f; struct BroadcomV3D71Miptree tree; uint32_t size[3], layers; bool deep; };
-/* The numbers that the texture unit has of a pixel, as V3D 7.1.10 showed them (tools/visit): a channel of 8 bits is exact, k / 255 to the last bit of a 32-bit float; but
+/* The numbers that the texture unit has of a pixel, as a V3D 7.1.10 has them (tools/visit): a channel of 8 bits is exact, k / 255 to the last bit of a 32-bit float; but
  * one of 4, 5, 6 or 10 bits, or on sRGB's curve, is the 16-bit float nearest to it, also for a program that asks for 32 bits */
 static bool in_halves(const struct sampled *x)
 {
 	return x->t.transfer_func == TRANSFER_FUNC_SRGB || x->f->kind == PACKED565 || x->f->kind == PACKED4444 || x->f->kind == PACKED5551 || x->f->kind == PACKED1555 || x->f->kind == PACKED1010102;
 }
 /* And what it makes of several pixels (on the same chip, bit for bit in Core Image's blurs and in CIBumpDistortion): of channels of 8 bits the nearest number of 16 bits, n / 65535, or the even one of
- * two; of 16-bit floats, and of what it has as such, a 16-bit float, cut. Not seen: 16 bits without a fraction's point, and with a sign: nothing is rounded there */
+ * two; of 16-bit floats, and of what it has as such, a 16-bit float, cut. Not known: 16 bits without a fraction's point, and with a sign: nothing is rounded there */
 static uint32_t of_several(const struct sampled *x, float v)
 {
 	if (in_halves(x) || (x->f->kind == FLOAT && x->f->bytes / x->f->channels == 2) || x->f->kind == PACKED111110 || x->f->kind == SHARED) {
@@ -270,11 +270,11 @@ static bool pixel_of(const struct sampled *x, uint32_t level, const int32_t i[3]
 		if (mode > 2 && mode != V3D_BORDER_COLOR_FOLLOWS) UNKNOWN("a border of the kind %u", mode);
 		/* A colour of its own takes the way of a pixel from here on, through r_b_swap and the four swizzle fields, and has no curve of sRGB's: so Mesa has it. v3d_upload_sampler_state_variant() of
 		 * v3dx_state.c gives the words of a BGRA texture with red and blue changed, whose swizzle then changes them back; encode_border_color() of v3dvx_device.c says that r_b_swap and reverse count
-		 * for the border on 7.x. The words are 32-bit floats for every format that is no whole number (v3dx_state.c: "always takes 32-bit floats"). No picture of a V3D has shown any of this */
+		 * for the border on 7.x. The words are 32-bit floats for every format that is no whole number (v3dx_state.c: "always takes 32-bit floats"). No picture of a V3D shows any of this */
 		const uint32_t own[4] = { s == NULL ? 0 : s->border_color_word_0, s == NULL ? 0 : s->border_color_word_1, s == NULL ? 0 : s->border_color_word_2, s == NULL ? 0 : s->border_color_word_3 };
 		for (int k = 0; k < 4; k++) c[k] = mode == V3D_BORDER_COLOR_FOLLOWS ? own[k] : mode == 2 || (mode == 1 && k == 3) ? u32(1) : 0;
 	} else if (x->f->kind == BLOCKS) {
-		/* where it is and what it is: blocks.c. (What a V3D gives a program that asks for 32 bits a channel nobody has seen: it is not rounded here) */
+		/* where it is and what it is: blocks.c. (What a V3D gives a program that asks for 32 bits a channel is not known: it is not rounded here) */
 		const struct block_texture b = { .type = x->t.texture_type, .width = x->size[0], .height = x->size[1], .depth = x->size[2], .layer_bytes = x->t.array_stride_64_byte_aligned * 64,
 			.levels = x->t.max_level + 1, .deep = x->deep, .uif = x->t.level_0_is_strictly_uif, .turned = x->t.level_0_xor_enable, .pad = x->t.level_0_ub_pad };
 		uint32_t across, down, bytes; const char *why = NULL; float v[4];
@@ -334,7 +334,7 @@ static bool filtered(const struct sampled *x, const struct V3D71_SAMPLER_STATE *
 	const int axes = x->deep ? 3 : 2;
 	int32_t low[3] = { 0, 0, 0 }; float part[3] = { 0, 0, 0 };
 	for (int k = 0; k < axes; k++) {
-		/* A place from 0 to 1 loses its last bits on the way, seen where 1.5 / 10 * 10 was less than 1.5: how many is not known, only that the bits of 1 / 2^23 are the last that can stay */
+		/* A place from 0 to 1 loses its last bits on the way, so that 1.5 / 10 * 10 is less than 1.5: how many is not known, only that the bits of 1 / 2^23 are the last that can stay */
 		float p = exact ? place[k] : nearest || !isfinite(place[k]) ? place[k] * (float)sizes[k] : (float)(floor((double)place[k] * 0x1p23) * 0x1p-23 * sizes[k]);
 		p = isfinite(p) ? LEAST(MOST(p, -1e8f), 1e8f) : 0;
 		if (nearest || s_breaks == 2) low[k] = (int32_t)floorf(p) + by[k];
@@ -391,8 +391,8 @@ static bool sample(struct batch *t, unsigned waddr, const uint32_t s[LANES], con
 	/* (a question for a level of an array's texture has the layer in both places, so Mesa's compiler: v3d_tex.c, non_array_components. It has no depth all the same) */
 	struct sampled x = { .deep = !cube && (given & 2) && !(asks && layered) };
 	if ((p0 & ~31u) == 0) {
-		/* No record: the GPU has one of its own, of nothing. Mesa counts on that (write_tmu_p0() in v3d_uniforms.c), and the driver too: four kernels with
-		 * something that is not bound were right on a V3D */
+		/* No record: the GPU has one of its own, of nothing. Mesa counts on that (write_tmu_p0() in v3d_uniforms.c), and the driver too: kernels with
+		 * something that is not bound are right on a V3D */
 		unsigned n = 0; for (unsigned k = 0; k < 4; k++) n += p0 >> k & 1;
 		if (t->last - t->first + n > FIFO) UNKNOWN("too many results wait");
 		EACH for (unsigned k = 0; k < n; k++) { t->fifo[(t->last + k) % FIFO][l] = 0; t->un_fifo[(t->last + k) % FIFO][l] = 0; }
@@ -435,10 +435,10 @@ static bool sample(struct batch *t, unsigned waddr, const uint32_t s[LANES], con
 				const int32_t sizes[3] = { (int32_t)x.size[0], (int32_t)x.size[1], (int32_t)x.size[2] };
 				/* level_of() takes places from 0 to 1 */
 				if (slopes) { float unit[LANES][3]; EACH for (int k = 0; k < 3; k++) unit[l][k] = p1 & 2 && !cube ? places[l][k] / (float)sizes[k] : places[l][k]; level += level_of(t, l, (const float (*)[3])unit, sizes, x.deep || cube ? 3 : 2, cube); }
-				/* (a gather takes the first level, whatever the sampler says of the least: Vulkan has it so, Mesa hands the sampler on as it is, and this Mac's GPU does it. A V3D has not been asked) */
+				/* (a gather takes the first level, whatever the sampler says of the least: Vulkan has it so, Mesa hands the sampler on as it is, and this Mac's GPU does it. What a V3D does is not known) */
 				const float cut = gathers ? 0 : fminf(fmaxf(level + sampler.fixed_bias, sampler.min_level_of_detail), sampler.max_level_of_detail);
 				if (asks) {
-					/* with a sampler that takes the nearest level, that one: so all scenes "asked" were right on a Pi's V3D (commit 4d22425) */
+					/* with a sampler that takes the nearest level, that one: so all scenes "asked" are right on a V3D */
 					const float held = fminf(fmaxf(cut, 0), (float)top), both[2] = { sampler.mip_filter_nearest ? ceilf(held - 0.5f) : held, level };
 					/* (in the form of the texture's other numbers: Mesa's compiler unpacks two halves of a word where it asked for 16 bits) */
 					if (!wide) got[0] = to_half(both[0]) | to_half(both[1]) << 16;
@@ -730,8 +730,8 @@ static bool draw(const struct state *now, uint32_t mode, const uint32_t *order, 
 	if (r.number_of_varyings_in_fragment_shader + r.insert_primitive_id_as_first_varying_to_fragment_shader > 64) UNKNOWN("more than 64 numbers for a fragment");
 	const uint32_t varyings = r.number_of_varyings_in_fragment_shader;
 	s_states = realloc(s_states, sizeof(*s_states) * ++s_state_count); s_states[s_state_count - 1] = *now;
-	/* what is left over of a list has no primitive, and its vertices are not shaded: the vertex function of the scene storeindexed counts them (58 indices of triangles), which was right on a Pi's V3D
-	 * (commit 77600e2) */
+	/* what is left over of a list has no primitive, and its vertices are not shaded: the vertex function of the scene storeindexed counts them (58 indices of triangles), and is
+	 * right on a V3D */
 	bool anew = false; for (uint32_t k = 0; k < count; k++) anew |= order[k] == UINT32_MAX;
 	if (!anew && (mode == 1 || mode == 4)) count -= count % (mode == 1 ? 2 : 3);
 	if (count == 0) return true;
@@ -986,7 +986,7 @@ static bool shade_squares(const struct triangle *t, const struct state *s, const
 			(to).w = (float)(1 / sum); } while (0)
 		TAKE(at_[0], where[0]); if (where[1] == where[0]) at_[1] = at_[0]; else TAKE(at_[1], where[1]);
 		spot[l] = (uint32_t)(b->py[l] - (int32_t)top) * SIDE + (uint32_t)(b->px[l] - (int32_t)left);
-		/* each sample's own depth, at its own place, as sampledepth4 of tools/scenes.m was right on a V3D 7.1.10; the last one is what the program is told */
+		/* each sample's own depth, at its own place, as sampledepth4 of tools/scenes.m is right on a V3D 7.1.10; the last one is what the program is told */
 		float told = 0; uint32_t may = 0;
 		for (uint32_t n = 0; n <= s_pass.samples; n++) {
 			if (n < s_pass.samples && !(in[l] >> n & 1)) { z[l][n] = 0; continue; }
@@ -1011,7 +1011,7 @@ static bool shade_squares(const struct triangle *t, const struct state *s, const
 		/* a pixel of which no sample passes needs no program; of one with some the program is told all that are covered */
 		passed[l] = may; if (first && may == 0) in[l] = 0;
 		/* Early tests count their samples too, whatever the program gives up later: Vulkan wants it so of functions with early tests (dEQP-VK.fragment_operations.early_fragment.sample_count_*,
-		 * which is not among what fails on a Pi 5: broadcom-rpi5-fails.txt of Mesa), and this Mac's GPU does it. No picture of ours from a V3D has shown it */
+		 * which is not among what fails on a Pi 5: broadcom-rpi5-fails.txt of Mesa), and this Mac's GPU does it. No picture of ours from a V3D shows it */
 		if (first) counted(s, (uint32_t)__builtin_popcount(may));
 		if (s_pass.samples == 1) in[l] = in[l] & 1 ? 15 : 0;
 		b->on[l] = in[l] != 0; b->bare[l] = ~in[l] & 15; any |= in[l] != 0;
@@ -1070,7 +1070,7 @@ static bool shade_squares(const struct triangle *t, const struct state *s, const
 /* Whether a line covers a place, in 64ths of a pixel. Mesa's v3dvx_pipeline.c says which rule is which: "diamond exit" is Vulkan's line of Bresenham's kind, "perp end caps" its rectangular one.
  * Diamond exit: the pixels whose diamond around the middle the line meets and does not end in, moved by next to nothing up and to the left where it goes through a corner of one; a wide line is
  * moved half its width less a half across the way that it mostly goes, and has as many pixels there as it is wide (Vulkan 1.3, "Bresenham Line Segment Rasterization"). The scene linespoints of
- * tools/scenes.m, 96 lines of width 1, was right on a V3D 7.1.10; wide ones nobody has compared there. Perp end caps: the rectangle around the line, whose ends are square to it */
+ * tools/scenes.m, 96 lines of width 1, is right on a V3D 7.1.10; of wide ones that is not known. Perp end caps: the rectangle around the line, whose ends are square to it */
 static bool leaves_diamond(double ax, double ay, double bx, double by, double x, double y)
 {
 	const double e = 0x1p-12, dx = bx - ax, dy = by - ay; ax -= x + e; bx -= x + e; ay -= y + e * e; by -= y + e * e;
@@ -1125,7 +1125,7 @@ static bool draw_tile(uint32_t left, uint32_t top)
 			uint32_t covered = 0;
 			for (uint32_t k = 0; k < 4; k++) {
 				const uint32_t px = x + (k & 1), py = y + (k >> 1); if (px < window[0] || px >= window[2] || py < window[1] || py >= window[3]) continue;
-				/* each sample by itself, by the rule for the pixel's middle: the edges of samples4 and flat4 of tools/scenes.m were pixel for pixel so on a V3D 7.1.10 */
+				/* each sample by itself, by the rule for the pixel's middle: the edges of samples4 and flat4 of tools/scenes.m are pixel for pixel so on a V3D 7.1.10 */
 				for (uint32_t n = 0; n < (apart ? 4 : 1); n++) {
 					const int *place = apart ? s_places[n] : middle; bool in = true;
 					if (t->line) in = on_line(s, &c[0], &c[1], 64.0 * px + place[0], 64.0 * py + place[1]);
@@ -1153,8 +1153,8 @@ static void mean_of(const uint32_t samples[4][4], uint32_t c[4])
 }
 static bool s_only; /* V3DSOFTTILES=2: tiles are only counted, and nothing is drawn */
 static uint64_t s_moved[3]; /* pixels of this job that tiles got out of a picture, gave to one in rows, and to one in blocks */
-/* A tile's pixels from a picture in memory, or into it. `turned` (Flip Y): the pass's line y is at the address less y rows, whatever the packet's height says, as V3D 7.1.10 showed:
- * tools/visit, scenes flip-... Not seen: a picture in blocks, and whether the lines of a last tile that the pass has not are left out (middle-flip asks) */
+/* A tile's pixels from a picture in memory, or into it. `turned` (Flip Y): the pass's line y is at the address less y rows, whatever the packet's height says, as a V3D 7.1.10 does it:
+ * tools/visit, scenes flip-... Not known: a picture in blocks, and whether the lines of a last tile that the pass has not are left out (middle-flip asks) */
 static bool move_tile(bool loads, uint32_t buffer, uint32_t address, uint32_t how, uint32_t format, uint32_t stride_or_blocks, uint32_t decimate, bool swaps, bool turned, uint32_t left, uint32_t top)
 {
 	if (buffer == NONE) return true;

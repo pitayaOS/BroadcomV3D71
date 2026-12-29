@@ -27,9 +27,9 @@ most programs have wider rules and are not concerned.
 
 ## What this does not do
 
-The copy changes none of Apple's rules and switches no protection off. It is put in a place that the rules allow for graphics drivers. It is one folder; no file
-of Apple's is changed or replaced. But the system's volume has to be one that can be written to, which it is not on a Mac as sold: see "Putting it there".
-On such a system macOS does not notice changed system files. How to set one up is not described here.
+The copy itself changes none of Apple's rules. It is put in a place that the rules allow for graphics drivers. It is one folder; no file of Apple's is changed or
+replaced. But it needs a system whose volume is not sealed and can be mounted for writing, which it is not on a Mac as sold: see "Putting it there". That protection
+is off on such a system, and macOS does not notice changed system files. How to set one up is not described here.
 
 ## Which of the two is used
 
@@ -49,8 +49,10 @@ replaces both, or takes the second away first.
 
 ## Putting it there
 
-macOS has to start from the system's volume itself and not from a sealed snapshot: `mount` then shows `/dev/diskNsM on /` with no `@` and no `sealed`. The
-system's protection also has to let its volume be mounted for writing. On a Mac as sold neither is so, and these steps are not for one.
+macOS has to start from the system's volume itself and not from a sealed snapshot: `mount` then shows `/dev/diskNsM on /` with no `@` and no `sealed`. System
+Integrity Protection also has to let that volume be mounted for writing. On a Mac `csrutil status` and `csrutil authenticated-root status` show the state of both; whether
+they tell the truth with the changed kernel of a Pi is not known, but there way B fails if it is not allowed. On a Mac as sold neither is so, and
+these steps are not for one.
 
 **A. From another Mac**, with the disk attached and its System volume mounted for writing at `$V`:
 
@@ -59,7 +61,7 @@ ditto BroadcomV3D71MTLDriver.bundle "$V/System/Library/Extensions/BroadcomV3D71M
 sync; diskutil unmount "$V"
 ```
 
-If that volume is mounted without owners, the files belong to nobody. That can be enough; `root:wheel` is better.
+If that volume is mounted without owners, the files belong to nobody. Make them `root:wheel`, as in way B.
 
 **B. On the running macOS**, as root:
 

@@ -7,7 +7,7 @@ Raspberry Pi, except the tests that say so.
 
 | What | Version | What for |
 |---|---|---|
-| A Mac with Apple silicon | macOS 27.2 | The scripts expect Homebrew in `/opt/homebrew` |
+| A Mac with Apple silicon | macOS 27.2; others may work | The scripts expect Homebrew in `/opt/homebrew` |
 | Xcode | 27.3; others may work | Kernel extension and plug-in, for macOS 26.5 |
 | Xcode's Metal toolchain | the one of that Xcode: `xcodebuild -downloadComponent MetalToolchain` | Shaders of the tools and tests |
 | Homebrew: `uv`, `meson`, `ninja`, `cmake`, `pkgconf` | current ones | Building Mesa and LLVM |
@@ -27,8 +27,9 @@ These are **not in this repository**, and some steps need them:
   [planckBoot](https://github.com/pitayaOS/planckBoot) is the loader, and the [device trees](https://github.com/pitayaOS/DeviceTrees) are public too.
 - **Apple's Kernel Debug Kit for macOS 26.5, build 25F71**, from Apple's developer site. The kernel collection takes Apple's own kernel
   extensions from it.
+- **Drivers for storage and the display.** The [README](../README.md#what-you-need) names those for storage.
 
-Without these three you can build the kernel extension and the plug-in and run the tests on the Mac, but not make a system that starts.
+Without these you can build the kernel extension and the plug-in and run the tests on the Mac, but not make a system that starts.
 
 ## The order from a fresh clone
 
@@ -99,7 +100,7 @@ Run at least the first three.
 `tools/series.sh` is long and heavy: it runs three steps at a time and allows each up to 24 GB of memory (`ALLGB` changes that). Many steps draw or
 calculate the same thing twice, on this Mac's own GPU and on a V3D simulated in software, and compare. It prints a line for each step, and the logs are in
 `build/logs/series`. `ONLY="calls textures" bash tools/series.sh` runs these steps alone. The
-differences that `tools/soft/known.txt` allows are those of one Apple GPU: on another Mac the step `soft` may name others. Steps that need SDL 3 or an Electron app (`ELECTRON=<app>`) are skipped if there is none.
+differences that `tools/soft/known.txt` allows are those of the Apple GPU that the file names: on another Mac the step `soft` may name others. Steps that need SDL 3 or an Electron app (`ELECTRON=<app>`) are skipped if there is none.
 
 Single parts of it that are useful alone:
 

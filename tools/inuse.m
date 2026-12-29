@@ -10,16 +10,16 @@
 //
 //  1. An IOSurface that a committed command buffer reads (a blit from its texture) is in use (IOSurfaceIsInUse) until the buffer's
 //     work is done: a program that draws windows takes a surface that is not in use for its next frame. A Mac's driver holds the
-//     surfaces of every waiting command buffer. On a Raspberry Pi 5, with command buffers run apart from the committing
-//     thread (V3DASYNC=1), WindowServer's windows lost their contents for a frame.
-//  2. A texture alone does not hold its surface in use, nor does a command buffer that is done. A Mac's driver has it so. While a
+//     surfaces of every waiting command buffer. Without that, and with command buffers run apart from the committing
+//     thread (V3DASYNC=1), WindowServer's windows lose their contents for a frame.
+//  2. A texture alone does not hold its surface in use, nor does a command buffer that is done. A Mac's driver has it so. If a
 //     texture did, WindowServer's display streams, which make a texture for each of their surfaces and take one that is not in
-//     use for each frame, gave no frame: screen sharing was black.
+//     use for each frame, would give no frame: screen sharing would be black.
 //  3. After a command buffer that wrote into a surface its seed (IOSurfaceGetSeed) is one more, by which other programs see that it
 //     changed; after one that only read it, the same. As a Mac's driver has it.
 //  4. A buffer over the program's own memory (newBufferWithBytesNoCopy) that a blit copies from, released by the program right
 //     after commit: its memory may go only when the command buffer no longer needs it (its deallocator), and the copy has the
-//     bytes. On a Raspberry Pi 5 WindowServer fell in such a copy whose memory was gone.
+//     bytes. Otherwise WindowServer falls in such a copy, whose memory is gone.
 //
 //  Exit 0 when all hold.
 //

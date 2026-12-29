@@ -628,7 +628,7 @@ print_program(const struct compiled *c, const char *name, const char *what, cons
 		printf("    %s\n", v3d_qpu_disasm(&device, c->code[i]));
 }
 
-/* Whether a vector of words in memory may begin at any word: only on those that have shown it (tools/vectors.m), 7.1.10 and 7.1.7. Mesa's comment says that vectors go on at the start
+/* Whether a vector of words in memory may begin at any word: only on those that are known to do it (tools/vectors.m), 7.1.10 and 7.1.7. Mesa's comment says that vectors go on at the start
  * of their 16 bytes. */
 static bool
 goes_on(uint32_t gpu_patch, uint32_t all, uint32_t which)
@@ -1250,7 +1250,7 @@ specialise(nir_shader *nir, const struct v3dc_options *options, bool fragment, s
 deeper:
 	rounds = 0;
 	/* First what makes a large function small, with the passes that cost little: the known values, what they decide, and the
-	 * ways that are then never gone. All the passes over all of Core Animation's general function were two thirds of the
+	 * ways that are then never gone. All the passes over all of Core Animation's general function would be two thirds of the
 	 * time of a pipeline for a kind of layer, and are one half so: two rounds bring 63,000 instructions to 172. */
 	do {
 		progress = false;
@@ -1639,7 +1639,7 @@ struct shared_targets {
 	uint8_t targets, halves;        /* v3dc_targets.shared, and of those the ones that the function gives halves */
 };
 
-/* Three floats as a word of RGB9E5. What an Apple M4 makes of them, measured with some 400,000 colours: a function that gives floats has them
+/* Three floats as a word of RGB9E5. What an Apple M4 makes of them, as measured: a function that gives floats has them
  * cut off, and one that gives halves has them rounded, half a step up. Below 0 and not a number is 0, and more than the greatest is that. */
 static nir_def *
 shared_word(nir_builder *b, nir_def *colour, bool rounds)
@@ -2515,7 +2515,7 @@ count_plainly(nir_shader *s)
 enum rounds { AS_LOOPS, WRITTEN_OUT, IN_GROUPS };
 
 /* What follows from the numbers that a function has, and its short loops written out, as Mesa's compiler does it later. Meanwhile what is no number counts as one
- * that matters, or some of Core Animation's glass has other pixels where one comes up on the way: right by Metal's fast rules, but not what it is today. */
+ * that matters, or some of Core Animation's glass has other pixels where one comes up on the way: right by Metal's fast rules, but another picture. */
 static void
 settle(nir_shader *nir, enum rounds rounds, struct held *held)
 {
@@ -2563,8 +2563,8 @@ calculates_floats(const nir_instr *instr, const void *data)
 }
 
 /* From here on no float is calculated in another order or grouping than it is now, and what is no number, infinite or a zero with a sign stays what it is. A kernel's second program, for known arguments, takes over from the general one in the middle of
- * an app's work and has to leave the same bits: both come through here with the same function, and the arguments are put in after it. What the general programs lose by it is next to nothing: of 4,216
- * kernels tried some 80 are others, 0.06 % longer altogether. */
+ * an app's work and has to leave the same bits: both come through here with the same function, and the arguments are put in after it. What the general programs lose by it is next to nothing: some 2 %
+ * of the kernels are others, 0.06 % longer altogether. */
 static void
 as_it_is(nir_shader *nir, struct held *held, bool roots)
 {
@@ -2833,7 +2833,7 @@ place_samples(nir_builder *b, nir_intrinsic_instr *io, void *data)
 }
 
 /* Where the fragment is, for a program that runs for each sample: Metal says the middle of the pixel to each, and the GPU where the sample
- * lies. Functions made from SPIR-V add the sample's own place to it, and with both they looked into the pixel beside. */
+ * lies. Functions made from SPIR-V add the sample's own place to it, and with both they would look into the pixel beside. */
 static bool
 middle_of_pixel(nir_builder *b, nir_intrinsic_instr *io, void *data)
 {
@@ -3595,7 +3595,7 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 		return out;
 	}
 	/* Mesa's compiler for the GPU is made once, and then only read: pipelines are compiled side by side, each with its own
-	 * LLVM context and its own NIR, as Mesa's drivers do it. (One at a time, a small pipeline waited five minutes on a Pi for
+	 * LLVM context and its own NIR, as Mesa's drivers do it. (One at a time, a small pipeline would wait five minutes on a Pi for
 	 * Core Animation's general one, which is compiled beside the frames.) */
 	struct v3d_device_info device;
 	const struct v3d_compiler *compiler = compiler_for(options->gpu_patch, &device);
@@ -4058,8 +4058,8 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 	uint8_t *at = (uint8_t *)(out + 1);
 	memset(at, 0, program_bytes(&fs) + program_bytes(&vs) + program_bytes(&bin));
 	/* They put values aside into the same memory, and the GPU runs vertices and fragments at the same time: a thread finds its part by its
-	 * number times the size of a part, so that size has to be one for all three. (Each had its own: a vertex's thread wrote over what
-	 * another one of a fragment had put aside, now and then.) */
+	 * number times the size of a part, so that size has to be one for all three. (With a size for each, a vertex's thread writes over what
+	 * another one of a fragment has put aside, now and then.) */
 	const uint32_t aside = MAX3(fs.data->spill_size, vs.data->spill_size, bin.data->spill_size);
 	at = copy_program(at, &fs, fragment.optional, aside, &out->fragment);
 	at = copy_program(at, &vs, vertex.optional, aside, &out->vertex);
@@ -4650,7 +4650,7 @@ v3dc_kernel_free(struct v3dc_kernel *kernel)
 }
 
 /* How many threadgroups run as one supergroup: as many as there can be, 16. Where only one supergroup runs at a time (highest_supergroup()), copying
- * words with threadgroups of 16 was seven times slower than with 256, and is 2.7 times faster with 16 together (a V3D 7.1.10). Mesa takes
+ * words with threadgroups of 16 is seven times slower than with 256, and 2.7 times faster with 16 together (a V3D 7.1.10). Mesa takes
  * the fewest that leave no lane empty, which is one for every multiple of 16.
  *  - A barrier holds the whole supergroup: with barriers it is Mesa's choice where all threadgroups come to the same ones (same_barriers()), and one where not.
  *  - A kernel that looks at its SIMD group must not have threads of two threadgroups in one batch: multiples of 16 never do.
@@ -4658,7 +4658,7 @@ v3dc_kernel_free(struct v3dc_kernel *kernel)
 static uint32_t
 groups_per_supergroup(const struct v3dc_kernel *kernel, struct v3d_device_info *device, uint32_t count, uint32_t size)
 {
-	/* asked once: a look at the environment for each dispatch was a fifth of what the CPU does for one */
+	/* asked once: a look at the environment for each dispatch would be a fifth of what the CPU does for one */
 	static _Atomic uint32_t asked;
 	uint32_t most = asked;
 	if (most == 0) {
@@ -4681,9 +4681,9 @@ groups_per_supergroup(const struct v3dc_kernel *kernel, struct v3d_device_info *
 }
 
 /* The highest number that a supergroup gets, and so how many run at once: with 0, which Mesa leaves there, one after the other, with 1 two, with 63
- * as many as have room. Measured on a V3D 7.1.10, groups of 16 without packing: 285, 409 and 887 MB/s, and 168 of 168 dispatches right in
- * each case, half of them with barriers. On a 7.1.7, 16 packed together: 2504 MB/s with 0, 5284 with 63, and
- * all right too. Nobody has tried an earlier one, so it stays at 0 there. V3DSUPERGROUPS=<n>, for tools: that number. */
+ * as many as have room. Measured on a V3D 7.1.10, groups of 16 without packing: 285, 409 and 887 MB/s, and the results are right in
+ * each case, with barriers too. On a 7.1.7, 16 packed together: 2504 MB/s with 0, 5284 with 63, and
+ * all right too. An earlier one is untried, so it stays at 0 there. V3DSUPERGROUPS=<n>, for tools: that number. */
 static uint32_t
 highest_supergroup(uint32_t gpu_patch)
 {

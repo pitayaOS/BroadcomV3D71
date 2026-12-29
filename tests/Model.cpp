@@ -291,7 +291,7 @@ Model::read(Block block, uint32_t at)
         }
         return at == 0 ? coreIdent0 : patch >= 10 ? 0x1431 : 0x1441;
     }
-    CHECK(at != 0x54 && (block != kHub || at != 0x5c)); // a 7.1.10 answered the first with a bus error; nobody knows about the second
+    CHECK(at != 0x54 && (block != kHub || at != 0x5c)); // a 7.1.10 answers the first with a bus error; what comes of the second is not known
     if (block == kCore && at == 0x5c) {
         CHECK(hasMasks);
         return ~unmasked(kCore);
@@ -940,7 +940,7 @@ Model::render()
             if (!s.expectedPixel(x, y, &pixel)) {
                 pixel = 0x12345678; // on an edge it may be anything
             } else if (pixel != V3DScene::kBackground && numbersFirst) {
-                // the triangle's number, 0, is the program's red, red its green, and so on: what a Pi with V3D 7.1.10 did
+                // the triangle's number, 0, is the program's red, red its green, and so on: what a V3D 7.1.10 does
                 pixel = (pixel & 0xff) << 24 | (pixel >> 8 & 0xffff);
             } else if (pixel != V3DScene::kBackground && !realW) {
                 pixel = 0; // the program asks for it

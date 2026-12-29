@@ -38,7 +38,7 @@ static const struct Format {
     BOOL deep; // Metal has it in three dimensions
     float off; // how far apart two GPUs may be. Below 0: a share of the number, of the high range
 } kFormats[] = {
-    {130, 131, 4, 4, 8, YES, 0.015f}, {132, 133, 4, 4, 16, YES, 0.015f}, {134, 135, 4, 4, 16, YES, 0.015f}, // (a V3D was measured to be up to 0.013 apart)
+    {130, 131, 4, 4, 8, YES, 0.015f}, {132, 133, 4, 4, 16, YES, 0.015f}, {134, 135, 4, 4, 16, YES, 0.015f}, // (a V3D is up to 0.013 apart, as measured)
     {140, 0, 4, 4, 8, YES, 0.009f}, {143, 0, 4, 4, 16, YES, 0.022f}, {152, 153, 4, 4, 16, YES, 0.002f},   // (BC4 and BC5: tools/soft/formats.m says why)
     {170, 0, 4, 4, 8, NO, 0.002f}, {172, 0, 4, 4, 8, NO, 0.002f}, {174, 0, 4, 4, 16, NO, 0.002f}, {176, 0, 4, 4, 16, NO, 0.002f}, {178, 179, 4, 4, 16, NO, 0.002f}, {180, 181, 4, 4, 8, NO, 0.002f}, {182, 183, 4, 4, 8, NO, 0.002f},
     {204, 186, 4, 4, 16, YES, 0.002f}, {205, 187, 5, 4, 16, YES, 0.002f}, {206, 188, 5, 5, 16, YES, 0.002f}, {207, 189, 6, 5, 16, YES, 0.002f}, {208, 190, 6, 6, 16, YES, 0.002f}, {210, 192, 8, 5, 16, YES, 0.002f},

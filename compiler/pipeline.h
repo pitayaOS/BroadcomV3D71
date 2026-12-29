@@ -578,17 +578,17 @@ enum {
 	V3DC_FUNCTION_TABLES = 16,      /* tables of functions, and calls by them (tables_function.c) */
 	V3DC_PRINTS = 32,               /* text that a kernel writes goes to the job's log: v3dc_log (printing.c) */
 	V3DC_TRAPS = 64,                /* a kernel's thread that comes to a trap ends there, and nobody hears of it */
-	/* (256 was for vectors that go on at the start of their 16 bytes, which no V3D does) */
+	/* (the bits stand by what they are about, and not in the order of their numbers) */
 	V3DC_KERNELS_AHEAD = 512,       /* a kernel's reads of buffers with known places go before branches and loops: v3dc_kernel.ahead */
 	V3DC_FIRST_ORDER = 1024,        /* a kernel that puts values aside is not tried with the order that saves registers: only to compare the two */
-	V3DC_READS_ON = 2048,           /* a vector of words is read from any word on, one lookup and not up to four. Only for V3D 7.1.10 and 7.1.7, which have shown it */
-	V3DC_WRITES_ON = 4096,          /* and written (tools/vectors.m, 25 December 2026) */
+	V3DC_READS_ON = 2048,           /* a vector of words is read from any word on, one lookup and not up to four. Only for V3D 7.1.10 and 7.1.7, which are known to do it */
+	V3DC_WRITES_ON = 4096,          /* and written (tools/vectors.m) */
 	V3DC_HALVES_AS_WRITTEN = 256,   /* likewise: half floats that the function widens before it keeps them in threadgroup memory stay wide there (halve_tables()): only to compare */
 	V3DC_TABLES_AS_WRITTEN = 8192,  /* with V3DC_KERNELS_AHEAD: tables in threadgroup memory stay as they are (turn_tables()): only to compare */
 	V3DC_ROUNDS_AS_WRITTEN = 16384, /* and what a loop makes of its round's number is worked out in each round (count_rounds_ahead()): only to compare */
 	V3DC_DIVISIONS_AS_WRITTEN = 32768, /* and divisions of small numbers are those of all numbers (divide_small()): only to compare */
-	V3DC_TEXTURE_ROWS = 128,        /* arrays of more textures than there are numbers for: v3dc_textures.table_count. A trial: no V3D has
-					 * shown yet that it takes a texture out of a register (item 24 of mesa.patch) */
+	V3DC_TEXTURE_ROWS = 128,        /* arrays of more textures than there are numbers for: v3dc_textures.table_count. A trial: it is
+					 * untried whether a V3D takes a texture out of a register (item 24 of mesa.patch) */
 	/* with V3DC_FOLDS, for checks alone: SIMD groups of 32 or of 16 whatever the kernel does, and one part after the other wherever that can be */
 	V3DC_FOLDS_ALL = 1 << 16, V3DC_FOLDS_NONE = 1 << 17, V3DC_FOLDS_APART = 1 << 18,
 	V3DC_STREAMS = 1 << 20,         /* a kernel reads what is the same for all lanes in the stream of uniforms or with lookups, whichever is quicker in the loop around it (v3d_nir_read_streams()) */

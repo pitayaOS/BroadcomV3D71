@@ -34,7 +34,7 @@ static void askOnce(void)
     });
 }
 
-// What things take on a V3D 7.1.7 beside the traffic of a desktop, in microseconds (measured with windows that were dragged). A cell is 64 x 64 pixels
+// What things take on a V3D 7.1.7 beside the traffic of a desktop, in microseconds (measured with windows that are dragged). A cell is 64 x 64 pixels
 static const double kLoad = 1.4, kStore = 1.4, kStoreCopy = 1.25; // of a cell
 static const double kSortTile = 0.1;  // of the frame, drawn or not
 static const double kJob = 100;       // a call of the kext, and what a pass takes that does nothing

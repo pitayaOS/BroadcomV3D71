@@ -106,7 +106,7 @@ aLateEndIsNotTheNextJobs()
     CHECK(b.compute(b.one).failed == kBroadcomV3D71DrawDone && ran == 1);
 }
 
-/// A Pi stood still for good once, with the core's line up and its handler called without end.
+/// Else a Pi can stand still for good, with the core's line up and its handler called without end.
 void
 anInterruptThatNobodyExpectsDoesNotKeepTheProcessor()
 {
@@ -171,8 +171,8 @@ anInterruptThatNobodyExpectsDoesNotKeepTheProcessor()
         }
         CHECK(told == 1);
     }
-    {   // the same, but only the second try helps, which is an ordinary reset too: a V3D did not come back from a deeper one until the machine
-        // was started anew. A job that takes too long and one that faults are found
+    {   // the same, but only the second try helps, which is an ordinary reset too: a V3D may not come back from a deeper one until the machine
+        // is started anew. A job that takes too long and one that faults are found
         Bench b;
         b.m.program = [] {};
         b.m.resetsUntilQuiet = 3; // the one of the first try, the one after the job that hangs, and the one of the second try
@@ -486,7 +486,7 @@ aProgramThatHangsTheGPUGetsLessAndLessTime()
 }
 
 /// Memory that others keep busy makes every job slow: one that moves on is neither failed nor counted against its program. One that stands still
-/// is given up as before, and one that moves on without end a while later.
+/// is given up in its usual time, and one that moves on without end a while later.
 void
 aSlowDrawingIsNoDrawingThatHangs()
 {
@@ -1411,7 +1411,7 @@ aBinnerThatNeedsNoAnswerIsNotFailed()
     }
 }
 
-/// The job is given up as before when its end is not told, and says so by the bit in the status. Nothing of it is started afterwards.
+/// The job is given up when its end is not told, and says so by the bit in the status. Nothing of it is started afterwards.
 void
 aDrawingWhoseInterruptIsLostEnds()
 {
@@ -1649,14 +1649,14 @@ aDrawingRendersOnlyWhatWasSorted()
     CHECK(tiles.open(draw, memory.data(), s.base, static_cast<uint32_t>(memory.size())));
     b.jobs.draw(b.m.own, draw, tiles, &result);
     CHECK(result.failed == kBroadcomV3D71DrawDone && result.result == 0 && result.binMicroseconds != 0 && result.renderMicroseconds == 0 && b.m.binned);
-    // a binner that fails is told as before
+    // a binner that fails is told as ever
     b.m.binnerIsFull = true;
     b.jobs.draw(b.m.own, draw, tiles, &result);
     CHECK(result.failed == kBroadcomV3D71DrawBinning && result.result == static_cast<uint32_t>(kIOReturnNoSpace));
 }
 
 /// Programs for vertices write into buffers too, and a bad address of theirs may be found only when the caches are cleaned after them. With nothing to draw there is no
-/// other half that would find it, and the job was told as done: what it should have written is nowhere, and nobody knew.
+/// other half that would find it, and the job would be told as done: what it should have written is nowhere, and nobody would know.
 void
 aBadAddressIsToldWhenThereIsNothingToDraw()
 {

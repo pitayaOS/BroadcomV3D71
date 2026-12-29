@@ -90,7 +90,7 @@ static inline BOOL BroadcomV3D71Reaches(uint32_t address, uint32_t length, uint3
 
 /// Memory for one job: of at least `length` bytes, with anything in it. When this object goes the memory stays with the device for the
 /// next job, for a while: each pass needs some, and the kext zeroes, maps and unmaps what it gives, and waits for the GPU to be done
-/// with all jobs before it takes something back. That was an eighth of WindowServer's time.
+/// with all jobs before it takes something back. Without this that is an eighth of WindowServer's time.
 + (instancetype)memoryForJobWithLength:(NSUInteger)length device:(BroadcomV3D71Device *)device;
 /// The same. `used`: somebody had it before, and what he left is still in it; else it is zeros
 + (instancetype)memoryForJobWithLength:(NSUInteger)length own:(BOOL)own device:(BroadcomV3D71Device *)device used:(BOOL *)used;
@@ -114,7 +114,7 @@ static inline BOOL BroadcomV3D71Reaches(uint32_t address, uint32_t length, uint3
 + (instancetype)memoryForProgramWithLength:(NSUInteger)length written:(NSUInteger)written device:(BroadcomV3D71Device *)device;
 
 /// The same for a texture that probably nobody asks for: it is made when somebody asks where it is, by `contents`, `bytes`, `gpuAddress` or `handle`, and
-/// zeros then. A photo's 87 MB took 22 ms to be made and 10 to go again, and with what goes past the rows (BroadcomV3D71Texture.m) nobody touched them.
+/// zeros then. A photo's 87 MB take 22 ms to be made and 10 to go again, and with what goes past the rows (BroadcomV3D71Texture.m) nobody touches them.
 /// If there is none by then, the program has memory that the GPU does not have, whose `gpuAddress` is 0.
 + (instancetype)memoryForProgramLaterWithLength:(NSUInteger)length device:(BroadcomV3D71Device *)device;
 
@@ -124,7 +124,7 @@ static inline BOOL BroadcomV3D71Reaches(uint32_t address, uint32_t length, uint3
 + (instancetype)memoryWithBytes:(void *)bytes length:(NSUInteger)length device:(BroadcomV3D71Device *)device done:(void (^)(void))done;
 
 /// The same, held in place and given an address for the GPU only when somebody asks for it: a surface that is only sampled the GPU
-/// reads from a copy in its own order. A program has 4 GiB of addresses for the GPU, and WindowServer used them up with the
+/// reads from a copy in its own order. A program has 4 GiB of addresses for the GPU, and WindowServer would use them up with the
 /// surfaces of a 4K video. Only for memory that stays where it is as long as this object, as a surface that `done` lets go of.
 + (instancetype)memoryForLaterWithBytes:(void *)bytes length:(NSUInteger)length device:(BroadcomV3D71Device *)device done:(void (^)(void))done;
 

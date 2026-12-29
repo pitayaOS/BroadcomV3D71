@@ -81,10 +81,10 @@ ends() { # who hears of a network whose numbers are wrong: every way of running 
         got="$(sed -E 's/^([A-Za-z_0-9]+):.*/\1 numbers/; s/ ERROR .*THROWN The results of this MPSGraph.*/ error, exception/; s/ ERROR .*/ error/; s/ THROWN The results of this MPSGraph.*/ exception/' "$folder/$1.txt")"
         if grep -q "^BroadcomV3D71Device: The results of this MPSGraph are not right: " "$folder/log.txt"; then got="$got, line"; fi
     }
-    # and what is left out: one of the operations that have no program of ours yet
+    # and what is left out: one of the operations that have no program of ours
     local left=""
     for op in cumulativeSum sort0 wholerandom inverse normbygamma; do try heard 0 0 graph $op; if [ "${got%%,*}" = "$op error" ]; then left=$op; break; fi; done
-    [ -n "$left" ] || echo "ends: no operation is left out any more, so that case is not tried"
+    [ -n "$left" ] || echo "ends: no operation is left out, so that case is not tried"
     while read -r how graph break program op want; do
         if [ "$op" = left ]; then op=$left; [ -n "$op" ] || continue; fi
         try "$how" "$graph" "$break" "$program" "$op"

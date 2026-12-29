@@ -4,8 +4,8 @@
 /* rows.c: pixels that a kernel stores into rows in memory.
  *
  * The texture unit writes a picture only in the GPU's own order. A texture that lies over a buffer of the program's, or over a surface, is rows of pixels, one after the other: the
- * driver made a copy of it in the GPU's order before the kernel, all of which the kernel mostly writes over, and took it back into the rows after it. For a large photo that was
- * more of the CPU's time than the kernel took. A store into memory needs the pixel as one number, which the unit gets just so, too, and the place, some eight instructions. */
+ * driver would make a copy of it in the GPU's order before the kernel, all of which the kernel mostly writes over, and take it back into the rows after it. For a large photo that is
+ * more of the CPU's time than the kernel takes. A store into memory needs the pixel as one number, which the unit gets just so, too, and the place, some eight instructions. */
 #include "compiler/nir/nir_builder.h"
 #include "util/format/u_format.h"
 #include "rows.h"

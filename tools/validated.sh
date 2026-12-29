@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # validated.sh <folder>...: recorded kernels and pipelines (V3DASKED=1 V3DCACHE=<folder>, with tools/beside.sh, tools/functions.sh and others) compiled by the build that has Mesa's
-# assertions and checks each program's own consistency after each step. The plug-in's has neither: a value whose use is not noted once went unseen through all other tests.
+# assertions and checks each program's own consistency after each step. The plug-in's has neither: a value whose use is not noted can go unseen through all other tests.
 # ALLOW, V3DPATCH, KNOWN: as for tools/shows.c. JOBS=<n>: 5. What gives no program is counted by itself: a file of another version is a failure, a question (which functions, which
 # buffers) is none
 set -euo pipefail; cd "$(dirname "$0")/.."

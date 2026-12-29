@@ -268,8 +268,8 @@ BroadcomV3D71Memory *BroadcomV3D71SpillMemory(NSMapTable<NSNumber *, BroadcomV3D
         BroadcomV3D71Memory *memory = [spills objectForKey:@(bytes)];
         if (memory == nil) {
             // Which part is a thread's is by a number that the GPU makes of the processor's number times four and the thread's, also for a program of one
-            // thread: so four parts a processor, as Mesa's v3d_get_compiled_shader() has it. (A quarter of that, which the first try on a Pi had, let the
-            // program write over what lay behind: other pipelines' programs and jobs' lists.)
+            // thread: so four parts a processor, as Mesa's v3d_get_compiled_shader() has it. (A quarter of that is too little, and would let the
+            // program write over what lies behind: other pipelines' programs and jobs' lists.)
             memory = [BroadcomV3D71Memory memoryWithLength:(NSUInteger)bytes * 4 * MAX(device.info->qpus, 16u) device:device];
             if (memory != nil) {
                 memory.lostAfterJob = "what threads put aside";
@@ -351,7 +351,7 @@ static const struct BroadcomV3D71Stream *streamsOf(const struct v3dc_pipeline *p
 }
 @end
 
-/// Whether it is asked which attachments a program reads in the tile. NO: one that reads there counts as reading all of them, as before it was known. For tests, and to compare
+/// Whether it is asked which attachments a program reads in the tile. NO: one that reads there counts as reading all of them. For tests, and to compare
 static BOOL knowsReads(void)
 {
     static BOOL knows;
@@ -374,8 +374,8 @@ uint8_t BroadcomV3D71Touches(const struct v3dc_pipeline *programs)
 
 @implementation BroadcomV3D71Programs
 
-/// Whether the programs are in the GPU's memory. If there was none for them before it is asked for again: a program that had used up the
-/// GPU's addresses for a moment got pipelines that never drew. That is a call of the kext for each draw as long as there is none, and no
+/// Whether the programs are in the GPU's memory. If there was none for them before it is asked for again: a program that has used up the
+/// GPU's addresses for a moment would get pipelines that never draw. That is a call of the kext for each draw as long as there is none, and no
 /// more: what was compiled stays.
 - (BOOL)inMemoryOf:(BroadcomV3D71Device *)device
 {
@@ -445,7 +445,7 @@ uint8_t BroadcomV3D71Touches(const struct v3dc_pipeline *programs)
 enum {
     kLargeBitcode = 16384, // bytes of a fragment function from which on it is asked what decides its way
     kLargeFunction = 2048, // instructions of NIR from which on a function is compiled for the contents it is drawn with
-    // The same for a vertex function, which is compiled twice: a large one of SwiftUI's, of 3438, took nine seconds on a Pi in the
+    // The same for a vertex function, which is compiled twice: a large one of SwiftUI's, of 3438, takes nine seconds on a Pi in the
     // first window of every program that uses SwiftUI, and is 150 to 260 instructions for one content of its buffers
     kLargeVertexFunction = 2048,
     kMostContents = 512,   // sets of contents for which a pipeline has programs, before the older ones go
@@ -1102,7 +1102,7 @@ static BOOL describeTarget(MTLPixelFormat format, NSUInteger i, struct v3dc_targ
         kinds->alpha |= bit;
         *wide |= bit;
         return YES;
-    // 32-bit floats into the tile also for 8-bit targets: written as 16-bit ones, 0.1 became 25 where Apple's GPUs store 26.
+    // 32-bit floats into the tile also for 8-bit targets: written as 16-bit ones, 0.1 becomes 25 where Apple's GPUs store 26.
     // The compiler makes 16-bit ones of them again where they are numbers of a texture as they come: the nearest half to k / 255 is k again.
     case MTLPixelFormatR8Unorm: case MTLPixelFormatRG8Unorm: case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatBGRA8Unorm:
         kinds->unorm8 |= bit;

@@ -9,7 +9,7 @@
 # tools/profile-flags.sh: with a profile, if tools/profile.sh has put one to use.
 set -euo pipefail; cd "$(dirname "$0")/.."; root="$PWD"; . tools/profile-flags.sh
 [ -d build/mesa/src ] || { echo "mesa-plugin.sh: run tools/shaders.sh first: Mesa is not there" >&2; exit 1; }
-# Its source must have today's changes: a fault that they mend would else be in the libraries without a word
+# Its source must have the changes of compiler/mesa.patch as it is: a fault that they mend would else be in the libraries without a word
 patched="$(shasum -a 256 compiler/mesa.patch | cut -c1-64)"
 [ "$(cat build/mesa/src/.broadcomv3d71 2>/dev/null)" = "$patched" ] \
     || { echo "mesa-plugin.sh: build/mesa/src has another compiler/mesa.patch applied: remove build/mesa/src and run tools/shaders.sh" >&2; exit 1; }

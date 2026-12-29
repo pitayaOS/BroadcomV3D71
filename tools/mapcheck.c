@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // mapcheck.c: mapcheck <file>...: each file read with read() and looked at through mmap(), three times, and where the two differ.
-// A digest that the plug-in made of its compiler's file through a mapping came out different in each program on a Pi, and
-// never as the file's own, while shasum, which reads, found the file right: this is to see which of the two ways is off.
+// On a Pi a digest that is made of the compiler's file through a mapping can come out different in each program, and never
+// as the file's own, while shasum, which reads, finds the file right: this is to see which of the two ways is off.
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>

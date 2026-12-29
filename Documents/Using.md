@@ -22,6 +22,9 @@ the driver is made. [Limits.md](Limits.md) says what it cannot do.
 
    `V3DSelfTest` has to be `Yes`, and `V3DWorks` in the long line has to be 1.
 
+Both parts are signed ad hoc, without a developer's identity. The system has to accept such code, in the kernel and in macOS's own programs. The plug-in has the rights of every
+program that loads it: nobody but root may be able to change its folder.
+
 Kernel extension and plug-in should come from one build; both copies of the plug-in must. Before you replace a bundle, remove the old one.
 
 A shader is compiled when a program first uses it, so an app can be slow the first time. The result is kept in the folder `BroadcomV3D71` in the user's cache
@@ -36,7 +39,7 @@ folder (`getconf DARWIN_USER_CACHE_DIR`), which is cleaned up at 128 MB.
 | Texture formats | The GPU reads BC1 to BC3 and ordinary ASTC. BC4 to BC7, ASTC of high range and PVRTC are unpacked by the processor |
 | OpenGL, OpenGL ES, OpenCL | Through Apple's own renderers, which use Metal. OpenGL ES, for iPhone and iPad apps, is experimental |
 
-Vulkan works through MoltenVK, but not all of it.
+Vulkan works through [MoltenVK](https://github.com/KhronosGroup/MoltenVK), a library that turns Vulkan into Metal, but not all of it.
 
 ## Two names that macOS looks for
 
@@ -46,14 +49,15 @@ are empty but for the name.
 | Class | What it is for | Without it |
 |---|---|---|
 | `IOGPUDeviceUserClient` | Activity Monitor finds each program's GPU time by this name | Activity Monitor shows no GPU time for single programs |
-| `AGXDeviceUserClient` | The sandbox rules of some of macOS's own services, among them ones that decode pictures for other programs, let them open a GPU by this name alone | By the rules those services may have to use the processor |
+| `AGXDeviceUserClient` | The sandbox rules of some of macOS's own services, among them ones that decode pictures for other programs, let them open a GPU by this name alone | By the rules those services would have to use the processor. Whether they really do is not certain: some get the GPU without the class too |
 
 What goes with it: these rules were written for Apple's own driver, and by the names they let this one through as well, for `IOGPUDeviceUserClient` those of a few more services. No rule is
 changed and no protection is switched off. Neither name can be in the kernel twice, so the extension does not go together with Apple's `IOGPUFamily`.
 
 ## Start arguments
 
-They go into the machine's boot arguments; `sysctl kern.bootargs` shows those in force. A normal system needs none of them.
+**None is needed.** The driver finds out by itself which revision of the GPU it runs on, and every program gets the GPU. The arguments below are for finding faults and for tests. They go
+into the machine's boot arguments; `sysctl kern.bootargs` shows those in force.
 
 | Argument | Default | What it does |
 |---|---|---|
@@ -64,7 +68,7 @@ They go into the machine's boot arguments; `sysctl kern.bootargs` shows those in
 | `v3dapple4=1` | off | Experimental: offers Apple4 and tile shaders too, see [Limits.md](Limits.md#switched-off) |
 | `v3dmeshes=0`, `v3dtables=0`, `v3dlists=0`, `v3dlibraries=0` | on | Take away mesh shaders, function pointers, lists written by shaders, dynamic libraries |
 | `v3dscreen=<ms>` | off | After the self-test, [a triangle](../docs/triangle.png) is drawn on the screen for that long: the simplest way to see that the GPU draws |
-| `v3dmoves=1` | off | **Leave it off.** The GPU's copy unit copies large pictures. If it fails it may write to memory that is not its own |
+| `v3dmoves=1` | off | **Leave it off.** The GPU's copy unit copies large pictures. This is experimental: if it fails it may write to memory that is not its own, and a reset may not bring the copy unit back |
 | `v3djoined=0` | on | Drawings that go into one picture one after the other are separate jobs of the GPU, and not one |
 | `v3dwaits=0` | on | A drawing is not put off to be joined with later ones if something between them reads the picture |
 | `v3dcopied=0` | on | The copy of a picture from which the GPU samples is always written, and not only if somebody samples it |
@@ -72,7 +76,6 @@ They go into the machine's boot arguments; `sysctl kern.bootargs` shows those in
 | `v3dknown=0` | on | No second shader is made for numbers that stay the same from picture to picture, such as a film's colour curves |
 | `v3dlog=1`, `2` | 0 | Copies what the plug-in reports to the kernel's log: 1 what is refused or failed, 2 every line. A kernel extension built with `release` copies nothing |
 | `pilog=1` or `log-v3d=1` | all lines | The kernel extension logs only errors and two lines at the start. Only if it was built beside `../Shared` |
-| `wsmetal=1` | 0 | An argument of the changed kernel that the driver reads too: the window server stays as Apple made it, and cannot do without a GPU |
 
 The five from `v3djoined=0` to `v3dknown=0` each turn off one way of sparing the GPU work. They make drawing slower, and help to find out which part is to blame if something looks wrong.
 
@@ -104,13 +107,16 @@ These go into the environment of a program that you start from a shell:
 
 ## Log lines
 
-- The kernel extension: lines that begin with `BroadcomV3D71:`, in `sudo dmesg` and on the serial console. After a good start one says
+- The kernel extension: lines that begin with `BroadcomV3D71:`, in the system's log and on the serial console. After a good start one says
   `self-test passed`.
 - The plug-in: lines that begin with `BroadcomV3D71Device:`, in the system's log. A line that repeats is written the 1st, 2nd, 4th, 8th time and so on.
 
 ```sh
-log show --last 10m --predicate 'eventMessage CONTAINS "BroadcomV3D71"'
+/usr/bin/log show --last boot --style compact --predicate 'eventMessage CONTAINS "BroadcomV3D71"'
 ```
+
+This shows both since the last start; `--last 10m` shows the last ten minutes. The whole path is needed in zsh, which has a `log` of its own. `sudo dmesg` keeps too little to
+have the driver's start in it for long.
 
 ## When the GPU fails
 
@@ -123,9 +129,9 @@ eighth of it, until it has behaved for a while.
 |---|---|---|
 | A job fails and the GPU comes back | One picture of one program is wrong or missing | `V3DFailedJobs` and `recoveryCount` go up; log: `a drawing of <program> failed while ...` |
 | A program hangs the GPU again and again | That program is slow or stops drawing, others stutter | The same |
-| The self-test at the start fails twice | Without `wsmetal=1` the processor draws, slowly. With it the screen is black with a pointer, and the machine still runs. | `V3DSelfTest` No; log: `self-test failed at ...` |
-| The GPU does not start in five tries | With `wsmetal=1` the same is expected. Without it there is no GPU, and the processor draws | log: `the GPU does not start` |
+| The self-test at the start fails twice | The processor should draw, slowly | `V3DSelfTest` No; log: `self-test failed at ...` |
+| The GPU does not start in five tries | There is no GPU, and the processor should draw | log: `the GPU does not start` |
 | The GPU does not come back from a reset | Pictures stop changing, and programs are told that the device is gone. The driver tries again after 1 s, 2 s, 4 s, up to 64 s | `V3DWorks` 0, `V3DFailedResets` and `V3DRefusedJobs` go up; log: `the GPU does not come back from a reset`, later perhaps `the GPU is back` |
 | An interrupt stays on without a reason | Nothing, or a little less speed: the driver asks the GPU itself | `V3DInterruptLineUp` 1; log: `the interrupt line stays up` |
 
-If there is no usable desktop, start once with `v3dmetal=0` and without `wsmetal=1`: then only the test tools use the GPU.
+If there is no usable desktop, start once with `v3dmetal=0`: then only the test tools use the GPU, and the processor draws.

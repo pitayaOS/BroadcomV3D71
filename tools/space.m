@@ -5,7 +5,7 @@
 //  space.m
 //
 //  space <plug-in bundle> <scenes.metallib>: what a program takes of the GPU's 4 GiB of addresses, with the device that pretends
-//  (V3DPRETEND). WindowServer used them all up with the surfaces of a 4K video. Checks:
+//  (V3DPRETEND). The surfaces of a 4K video alone can use them all up in WindowServer. Checks:
 //
 //  1. Frames of such a video, from a few surfaces with new textures for each: never more memory in use than for a few of them, and
 //     some seconds later no more than before.

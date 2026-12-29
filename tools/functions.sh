@@ -88,7 +88,7 @@ base="$(ssh -o BatchMode=yes "$PI" "python3 broadcomv3d71/gpu-linux.py base $siz
 patch="$(ssh -o BatchMode=yes "$PI" "python3 broadcomv3d71/gpu-linux.py patch")"
 V3DLOG=1 V3DCACHE="${V3DCACHE:-}" V3DBASE="$base" V3DPATCH="$patch" build/functions build/BroadcomV3D71MTLDriver.bundle "$work" > "$work/jobs.txt" 2> "$work/log.txt"
 # Each kernel begins with the memory that its own file has. Without this the runner takes a buffer that is at the same place, and as empty, as the one of the kernel
-# before for the same buffer, and leaves that kernel's numbers in it: kernels that do not write all of theirs were called wrong.
+# before for the same buffer, and leaves that kernel's numbers in it: kernels that do not write all of theirs would be called wrong.
 awk '$1 == "job" { printf "%s/compute-%03d.txt\n", folder, next_job; next_job = $2 + 1 }' folder="$work/jobs" "$work/jobs.txt" | while IFS= read -r first; do echo fresh >> "$first"; done
 SIZE="$size" tools/linux-gpu.sh "$work/jobs" > "$work/pi.txt" 2>&1 || { tail -5 "$work/pi.txt"; exit 1; }
 python3 tools/functions.py compare "$work"

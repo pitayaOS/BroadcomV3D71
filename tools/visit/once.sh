@@ -8,7 +8,7 @@
 #           copy alone, and the pass without draws that brings tiles? Where "-apart" is wrong too it is no matter of joining
 #   times   a large window dragged at 3840 x 2160, one picture, three ways, each job five times: the least time of each. Nothing is compared
 # As the kext does it, groups of tiles without anything in them are left out (shorten.py): else the passes for themselves would take far longer under Linux than in macOS.
-#   V3DPATCH=10   V3DSOFTBASE=10000000: Linux had its buffer at 0xc780000 on one Pi, and the jobs' memory has to begin behind that
+#   V3DPATCH=10   V3DSOFTBASE=10000000: Linux may have its buffer at 0xc780000, and the jobs' memory has to begin behind that
 #   CASES="forty again"   these cases of tools/once.m alone
 #   ATONCE=4   so many scenes are made side by side; <new folder>/work takes some 20 GB, and is not needed on the Pi
 set -euo pipefail
@@ -73,7 +73,7 @@ made() { # <right|times> <scene> -- <setting>... -- <program> <argument>...: its
     [ -s "$to/left.txt" ] || { echo "$name: FAILED: no job is left"; return 1; }
     local f
     [ "$set" = times ] || python3 -B tools/visit/meaning.py "$to"/job-*.txt --lists "$lists" || return 1
-    # as measured on a V3D 7.1.10 on 28 December 2026, for passes by themselves as well: 2 steps of 8 bits here and there, where draws are blended, and 0.00195 of a half
+    # as measured on a V3D 7.1.10, for passes by themselves as well: 2 steps of 8 bits here and there, where draws are blended, and 0.00195 of a half
     if [ "$set" = right ]; then while IFS= read -r f; do echo "limits 2 0.002" >> "$to/$f"; done < "$to/left.txt"; fi
     while IFS= read -r f; do gzip -c "$to/$f" > "$V/$set/jobs/$name/$f.gz" || return 1; done < "$to/left.txt"
     (cd "$to" && xargs awk '($1 == "span" || $1 == "own") { print $2, $3 }' < left.txt) | sort -u | python3 -I -c 'import sys; print(max(sum(int(w, 16) for w in l.split()) for l in sys.stdin))' > "$V/work/$name.end" || return 1

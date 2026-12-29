@@ -51,4 +51,12 @@ struct V3DOpens {
         }
         return false;
     }
+
+    /// The same for the window server
+    static bool
+    toWindowServer(const char *clients, uint32_t level)
+    {
+        const char name[kName] = "WindowServer";
+        return toProgram(name, clients, level);
+    }
 };

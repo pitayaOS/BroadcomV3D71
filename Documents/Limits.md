@@ -13,7 +13,7 @@ What the driver cannot do, or does not do well. Most of what it lacks is refused
 ## Metal
 
 - The device is a Metal 2 device, with parts of Metal 3 and 4. A program that asks whether this is a Metal 3 or Metal 4 GPU hears no, and may then draw or calculate in another way.
-- The families that the device does name, up to Mac2 and Apple3, promise more than it has, for example drawing into textures of 16384 pixels a side. A program that goes by the family alone can fail. One that asks for the single feature gets a truthful answer.
+- The families that the device does name, up to Mac2 and Apple3, promise more than it has, for example drawing into textures of 16384 pixels a side. A program that goes by the family alone can fail. One that asks for the single feature is told no where the driver lacks it.
 - Ray tracing, tensors and Metal 4's own objects are missing. The chip has no unit for ray tracing.
 - A shader that cannot be translated is refused with an error, in programs as in macOS's own frameworks, and what it draws or calculates is missing. Of the functions in macOS's own libraries these are about 6 of 100.
 - The largest textures, in pixels a side: 7680 to draw into, 16384 if they are flat and only shaders use them, 4096 for cubes and for several samples a pixel.
@@ -22,7 +22,7 @@ What the driver cannot do, or does not do well. Most of what it lacks is refused
 - A shader can use 32 textures and 16 samplers at once. One with more is refused. Argument buffers are tier 1.
 - A buffer has at most 1 GiB. The device recommends a third of the machine's memory to a program, 2 GiB at most.
 - A compute pipeline allows 256 threads a threadgroup, or up to 1,024 if the function or the program asks for more. SIMD groups have 32 threads in kernels that use them, and 16 in other shaders.
-- Metal's shader validation has no effect, and no error says so.
+- Metal's shader validation checks nothing inside functions, though Metal says that it is on. The driver prints a line that says so.
 - BC4 to BC7, ASTC of high range and PVRTC textures are unpacked by the processor.
 - Large apps and games may not work, or not work rightly.
 
@@ -36,8 +36,8 @@ These may draw or calculate wrongly, or fail:
 
 ## Switched off
 
-- Tile shaders. The start argument `v3dapple4=1` switches them on, as an experiment: for one sample a pixel, and only if each thread keeps to its own pixel.
-- Copies by the GPU's copy unit. Leave them off: if one fails it may write to memory that is not its own.
+- Tile shaders. The device does not offer them, but a program that uses them without asking gets them all the same. The start argument `v3dapple4=1` offers them, as an experiment. They work for one sample a pixel, and only if each thread keeps to its own pixel.
+- Copies by the GPU's copy unit. Leave them off: if one fails it may write to memory that is not its own, and a reset may not bring the copy unit back.
 
 ## macOS
 

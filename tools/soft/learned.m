@@ -265,7 +265,7 @@ static BOOL request(const char *name)
 
 #define SPOTLIGHT "/System/Library/PrivateFrameworks/SpotlightResources.framework/Versions/A/Resources/"
 #define SOUND "/System/Library/Frameworks/SoundAnalysis.framework/Versions/A/Resources/"
-// (networks that Core ML gives to a GPU. Most of those in macOS it does not: of 30 that were asked it left 22 to the processor, all of them small. Three of MusicUnderstanding go to the GPU, too, but the one in software was not done with DownbeatTracker after 20 minutes)
+// (networks that Core ML gives to a GPU. Most of those in macOS it does not: of 30 it leaves 22 to the processor, all of them small. Three of MusicUnderstanding go to the GPU, too, but the one in software is not done with DownbeatTracker after 20 minutes)
 static const struct { const char *name, *path; } kModels[] = {
     {"U2Head", SPOTLIGHT "RequiredAssets_es.bundle/AssetData/qu/U2Head.mlmodelc"},
     {"SNVGGishEmbeddingModel", SOUND "SNVGGishEmbeddingModel.mlmodelc"}, // with macOS 27.2 this one and MonzaV4_1 need places of textures from 32 on

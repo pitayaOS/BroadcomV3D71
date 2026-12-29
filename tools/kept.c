@@ -3,7 +3,7 @@
 
 /* kept.c: kept <library> <vertex.bc> <fragment.bc> <shape.bc> <clock.bc>: a fragment function of two targets whose first buffer decides its way, made for that buffer's content and
  * for targets of several kinds, one after the other in one process as WindowServer does it. Each must come out as it does when it is the first: the compiler
- * keeps programs by a name, and once two kinds of targets had the same.
+ * keeps programs by a name, which two kinds of targets may not share.
  * And <shape.bc> <clock.bc>: what decides the first one's way is found (v3dc_function_keys()), four bytes at 12, and of the second one nothing.
  * And a function that a pipeline has read, with what the plug-in allows, is not read again for its keys: Core Animation's general one takes a second on a Pi. */
 #include <dlfcn.h>

@@ -2,8 +2,8 @@
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
 
-"""plantedgpu.py [<name>...]: the kernel tests as they are, and then with one mistake each in what the kext does with the GPU's caches, barriers and resets; at least one test has to find it. On 28 December
-2026 the tests said that all is well with the first five. Needs no Pi. About a minute; four processes at a time. planted.py does the same for the copy unit."""
+"""plantedgpu.py [<name>...]: the kernel tests as they are, and then with one mistake each in what the kext does with the GPU's caches, barriers and resets; at least one test has to find it.
+Needs no Pi. About a minute; four processes at a time. planted.py does the same for the copy unit."""
 import concurrent.futures, os, re, subprocess, sys, time
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 OUT = "build/plantedgpu"; os.makedirs(OUT, exist_ok=True)

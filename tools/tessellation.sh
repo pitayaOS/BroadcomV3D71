@@ -2,7 +2,7 @@
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
 #
-# tessellation.sh [<capture>...]: how a draw of patches is divided (BroadcomV3D71MTLDriver/BroadcomV3D71Tessellation.c), against what an Apple M4 Max was seen to
+# tessellation.sh [<capture>...]: how a draw of patches is divided (BroadcomV3D71MTLDriver/BroadcomV3D71Tessellation.c), against what an Apple M4 Max is known to
 # do, and with numbers that make no sense (tools/tessellation.c). As the plug-in has it, and with AddressSanitizer and UndefinedBehaviorSanitizer. Then once for
 # each of some mistakes, put into a copy: the test has to find every one. Needs no Pi and no plug-in; some seconds.
 # With captures, in the order of tools/tessellation.py: only compares with them, and prints the digests that tools/tessellation.c has of them.

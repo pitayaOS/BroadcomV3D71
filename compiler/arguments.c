@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /* arguments.c: a second program for a kernel's known arguments takes over from the general one in the middle of an app's work, so no bit of what it leaves may be another one.
- * With the arguments simply put in as numbers, 9 of 13 kernels with floats differed in the last places (tools/knowns.m, 25 December 2026): the compiler divides exactly where
+ * With the arguments simply put in as numbers, many kernels with floats differ in the last places (tools/knowns.m): the compiler divides exactly where
  * the GPU's reciprocal is near, and it regroups products and sums once some of their numbers are known. So known arguments decide here what is exact by its nature: whole
  * numbers, comparisons, branches, places in memory, how often a loop runs. What is calculated with floats keeps the general program's way, which costs next to nothing: a word of
  * the arguments comes to a program as a constant does, among its uniforms. */

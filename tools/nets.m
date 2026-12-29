@@ -6,7 +6,7 @@
 //
 //  nets <file> <part>...: what MetalPerformanceShaders calculates without MPSGraph, on the device that tools/programs/pretend.m gives (V3DREAL=1: this Mac's GPU): rays against triangles
 //  (MPSRayIntersector), matrices, the layers of a neural network and a whole small one (MPSNNGraph). The numbers go into <file>, a line for each part, as
-//  tools/graph.m has them. "endless": numbers compared with INFINITY, which the rays need and which was always false once; tools/graph-compare.py compares two such files, and tools/soft.sh does it all.
+//  tools/graph.m has them. "endless": numbers compared with INFINITY, which the rays need: a comparison that is always false would be wrong; tools/graph-compare.py compares two such files, and tools/soft.sh does it all.
 //  nets --list: the parts.
 //
 #import <Foundation/Foundation.h>

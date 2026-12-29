@@ -185,8 +185,8 @@ BOOL BroadcomV3D71AnyOwes(void);
 /// from the start, is "not volatile".)
 MTLPurgeableState BroadcomV3D71Purgeable(_Atomic MTLPurgeableState *state, MTLPurgeableState asked);
 
-/// Textures that are new for each picture and are drawn into, then sampled: the passes of a blur, a window's glass. The CPU made the copy
-/// of each out of memory that no cache holds, a third of its work for such a picture. If the last texture of the same size and format was
+/// Textures that are new for each picture and are drawn into, then sampled: the passes of a blur, a window's glass. For the CPU to make the copy
+/// of each, out of memory that no cache holds, is a third of its work for such a picture. If the last texture of the same size and format was
 /// sampled after it was drawn, the next one gets its copy before its first pass, which then stores into both.
 /// One number for a size, a format and how many levels there are: odd
 uint32_t BroadcomV3D71ShapeOf(NSUInteger width, NSUInteger height, NSUInteger format, NSUInteger levels);

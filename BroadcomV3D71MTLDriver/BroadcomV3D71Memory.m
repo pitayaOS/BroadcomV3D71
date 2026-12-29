@@ -257,7 +257,7 @@ static void freePiece(io_connect_t connection, const struct Piece *piece)
 
 /// What waits for the next job. One picture of Core Animation's can be 20 passes, and all of them give their memory back at the end of its
 /// command buffer: about 60 pieces, 540 KB for each pass's tile lists. What does not fit here is made anew for the next picture, zeroed,
-/// mapped and unmapped by the kernel: with 48 pieces that took a tenth of a core at the login window. After a rest nothing waits.
+/// mapped and unmapped by the kernel: with 48 pieces that takes a tenth of a core at the login window. After a rest nothing waits.
 /// What a program's own buffers and textures leave has only the room that jobs do not need: some programs let go of hundreds for each picture.
 enum : uint64_t { kMostPieces = 256, kMostPooled = 64ull << 20, kPooledFor = 5000000000 };
 /// Larger pieces than kLarge are the copies of photos, which a program makes and lets go of one after the other: 27 ms for the zeros of 87 MB, each time. They
@@ -518,7 +518,7 @@ static kern_return_t callForAddresses(BroadcomV3D71Device *device, uint32_t sele
 }
 
 /// Maps the program's pages a second time. An Apple GPU reads the pages that it was given, and programs count on it: Core Animation gives
-/// the bytes of a layer's picture back while there is still a texture over them. By their address the driver then copied whatever was
+/// the bytes of a layer's picture back while there is still a texture over them. By their address the driver would copy whatever is
 /// there by that time.
 - (void)alias
 {

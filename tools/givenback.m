@@ -5,7 +5,7 @@
 //  givenback.m
 //
 //  givenback: a picture that passes alone have drawn, whose copy for sampling is given back because nobody sampled it for five seconds, and that is sampled again then: a window at rest that
-//  Core Animation keeps as one picture. It has to be what was drawn; it was transparent. With the V3D in software: DYLD_INSERT_LIBRARIES=<soft.dylib> V3DBUNDLE=<plug-in bundle>.
+//  Core Animation keeps as one picture. It has to be what was drawn, and not transparent. With the V3D in software: DYLD_INSERT_LIBRARIES=<soft.dylib> V3DBUNDLE=<plug-in bundle>.
 //
 #import <dlfcn.h>
 #import <Metal/Metal.h>

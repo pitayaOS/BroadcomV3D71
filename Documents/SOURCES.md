@@ -2,7 +2,7 @@
 
 Some files of the driver say "SOURCES.md" at their top. They mean this page.
 
-## The files that name this page
+## The files that this page is about
 
 | Files | What they do |
 |---|---|

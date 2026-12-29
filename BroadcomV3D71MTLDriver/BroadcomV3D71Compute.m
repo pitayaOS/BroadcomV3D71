@@ -241,7 +241,7 @@ static uint64_t bytesOfBlock(const struct v3dc_kernel *kernel, uint64_t count)
     return program != nil ? program->kernel->shared_bytes - program->kernel->second_bytes - bytesOfBlock(program->kernel, 1) : 0;
 }
 
-/// A side of an image block as Apple's GPUs have it: the next power of two. The function is told that, and a slice has so many pixels (seen on an M1 and an M4;
+/// A side of an image block as Apple's GPUs have it: the next power of two. The function is told that, and a slice has so many pixels (so an M1 and an M4;
 /// the documentation does not say it). More than any block can have is as good as that: it does not fit.
 static uint32_t sideOfBlock(NSUInteger pixels)
 {

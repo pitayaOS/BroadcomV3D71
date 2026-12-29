@@ -232,10 +232,10 @@ static void **completionQueueOf(BroadcomV3D71CommandQueue *queue)
 /// (WindowServer's, for its frames) that is the thread that commits: done when commit returns. Else it is a thread of Metal's own: a plain commit returns
 /// before, here as with Apple's drivers, and a program that hands a surface on waits until the commit is scheduled (tools/handed.m).
 ///
-/// V3DASYNC=1 runs them on the queue's own serial queue instead, the program going on meanwhile, as on a Mac. Not yet for use: a
+/// V3DASYNC=1 runs them on the queue's own serial queue instead, the program going on meanwhile, as on a Mac. Not for use: a
 /// program hands a surface on (to WindowServer) as soon as it has committed the drawing into it, and nothing here makes the
-/// other's command buffer wait for that, as Apple's kernel does. On a Raspberry Pi 5 windows lost their contents for a frame, and
-/// WindowServer fell in a blit's copy from a buffer whose memory was gone.
+/// other's command buffer wait for that, as Apple's kernel does. On a Raspberry Pi 5 windows lose their contents for a frame then, and
+/// WindowServer falls in a blit's copy from a buffer whose memory is gone.
 - (void)submitCommandBuffers:(const id<MTLCommandBuffer>[])buffers count:(NSUInteger)count
 {
     NSArray *committed = [NSArray arrayWithObjects:buffers count:count];
@@ -643,7 +643,7 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
 
 /// The jobs after this wait until the event has the value. Whoever gives it the value may be a command buffer of this same queue
 /// that comes later, and then never gets to, as a commit returns when its jobs are done: the wait ends after a while, and with it the buffer,
-/// whose other jobs would work with what is not there yet. WindowServer's goes on, as it always has: rather an old picture than none.
+/// whose other jobs would work with what is not there yet. WindowServer's goes on: rather an old picture than none.
 - (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value
 {
     [self waitForEvent:event value:value atMost:UINT32_MAX];

@@ -10,7 +10,7 @@ set -euo pipefail; cd "$(dirname "$0")/.."; root="$PWD"; . tools/profile-flags.s
 llvm="${LLVM:-/opt/homebrew/opt/llvm}"
 files=(ahead air arguments between columns counters exact fetching fold imageblocks known lanes32 links matrices mesh narrow commands tables_function mixing old onememory own_bytes own_words pipeline printing regions roots rows sharing stitch tables_constant tiledata trips lasting turns unpack unset webs widths zeros) # compiler/*.c, all but airc.c
 [ -f build/mesa/flags ] || { echo "compiler.sh: run tools/shaders.sh first: Mesa is not built" >&2; exit 1; }
-# Mesa's source and its libraries for the plug-in must be of today's compiler/mesa.patch: once they were not, and nothing said so
+# Mesa's source and its libraries for the plug-in must be of compiler/mesa.patch as it is: if they are not, nothing else says so
 patched="$(shasum -a 256 compiler/mesa.patch | cut -c1-64)"
 for mark in src/.broadcomv3d71 "plugin$counted/patched"; do
     [ ! -d "build/mesa/${mark%/*}" ] || [ "$(cat "build/mesa/$mark" 2>/dev/null)" = "$patched" ] \

@@ -492,7 +492,7 @@ static void general(id<MTLDevice> device, id<MTLLibrary> library)
     if (keys == NULL) {
         return;
     }
-    // (of the 256 that a byte can be, 65 and 67 gave the longest programs)
+    // (of the 256 that a byte can be, 65 and 67 give the longest programs)
     static const uint8_t numbers[] = {0, 1, 65, 67};
     uint8_t first[64];
     for (size_t n = 0; n < sizeof(numbers); n++) {
@@ -593,7 +593,7 @@ int main(int argc, const char *argv[])
                 printf("mtlprobe: FAILED: the default device is %s\n", device != nil ? class_getName([(id)device class]) : "missing");
                 return 1;
             }
-            // Metal finds the device again by its number: VFX asks so, and the login window ended where the answer was nil
+            // Metal finds the device again by its number: VFX asks so, and the login window ends where the answer is nil
             extern id<MTLDevice> MTLCopyDeviceForRegistryID(uint64_t);
             CHECK(MTLCopyDeviceForRegistryID(device.registryID) == device);
             const NSUInteger before = device.currentAllocatedSize;

@@ -19,7 +19,7 @@
 
 // IOSurfaceLock for writing raises a surface's seed, and IOSurfaceUnlock does not, whatever IOSurfaceRef.h says. Nor does a lock for
 // reading wait for a program that writes. So the seed alone tells when a picture was begun and never that it is finished: a copy made
-// in between had the half-drawn window ever after.
+// in between would have the half-drawn window ever after.
 //
 // The kernel counts the ends too. Each surface has a page that the kernel shares with the programs that have the surface. The seed is
 // there, and after it a number that goes up at the end of each lock for writing. No function of IOSurface.framework gives that
@@ -116,7 +116,7 @@ struct BroadcomV3D71Writes BroadcomV3D71WritesOf(IOSurfaceRef surface)
 #pragma mark Shapes
 
 // In sets of four: with one place for each shape, two that want the same one take it from each other, so that neither is ever known
-// when it is asked for. 512 x 128 and 1024 x 64 did, which the glass of one picture has both. What is written at the same time by two threads costs no
+// when it is asked for. 512 x 128 and 1024 x 64 do, which the glass of one picture has both. What is written at the same time by two threads costs no
 // more than the time of a copy.
 enum { kShapeSets = 64, kShapeWays = 4 };
 static _Atomic uint32_t shapes[kShapeSets][kShapeWays]; // odd: such textures are sampled; even: the last one that had a copy early was not

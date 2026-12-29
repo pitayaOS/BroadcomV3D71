@@ -54,8 +54,8 @@ namespace {
 enum : uint32_t {
     kIntStatus = 0x50,
     kIntClear = 0x58,
-    // Which of the core's interrupts are masked: read on a 7.1.10. The hub's has never been read, and is not: the write-only
-    // register before it, 0x54, ended the machine.
+    // Which of the core's interrupts are masked, on a 7.1.10. Whether the hub's can be read is not known, so it is not read: to read the
+    // write-only register before it, 0x54, ends the machine.
     kIntMasks = 0x5c,
     kCT0Status = 0x100,
     kCT1Status = 0x104,

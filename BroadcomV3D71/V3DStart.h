@@ -8,8 +8,8 @@
 //  The start of the GPU as a whole: clock, power and reset (V3DPower), then its identity, a few times if need be. Reading the hub or the core before all of it is
 //  done is a bus error, which is a panic here.
 //
-//  Nothing here or in V3DPower ever pulls the reset line of a GPU that is powered: a V3D 7.1.10 whose line was pulled so, as a deeper reset, never
-//  came back: its power controller was not idle again, and no reset helped any more until the machine was started anew.
+//  Nothing here or in V3DPower ever pulls the reset line of a GPU that is powered: a V3D 7.1.10 whose line is pulled so, as a deeper reset, does not
+//  come back: its power controller is not idle again, and no reset helps until the machine is started anew.
 //
 
 #pragma once

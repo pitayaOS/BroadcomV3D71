@@ -8,7 +8,7 @@
 //  gives it the patches of tools/tessellation.py, and shows that it finds mistakes.
 //
 //  tessellation < <patches>: each of them has to be divided as an Apple M4 Max does it: the same points in every bit, the same triangles, turning the
-//  same way and beginning with the same corner. Only their order is not compared. What was seen there is known here by a digest for each 100 patches. Then draws
+//  same way and beginning with the same corner. Only their order is not compared. What that one does is known here by a digest for each 100 patches. Then draws
 //  by chance, held against the plainest way to go through their patches; numbers beyond every sense; the limits; and memory that is refused.
 //
 //  tessellation --reference <file>... < <patches>: holds them against the captures themselves, and prints the table of digests. Neither the captures nor the

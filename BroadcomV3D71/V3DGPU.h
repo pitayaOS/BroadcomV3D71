@@ -65,7 +65,7 @@ public:
         const uint32_t *changes = nullptr; // V3DTables::changes(); without it the translations are forgotten before every job
         V3DWords spare = {};    // the page at `scratch` for the processor, 4 KiB: recover() empties it
         /// Microseconds, or 0 for not at all: before a reset the interrupts are masked and cleared, the MMU lets go of its fault, all of that has arrived, and so long it rests. An interrupt line that
-        /// stays up for good was the hub's, some milliseconds after a fault and its reset, and nearly only where another processor ran the handler: the reset may overtake the handler's last write.
+        /// stays up for good is the hub's, some milliseconds after a fault and its reset, and nearly only where another processor runs the handler: the reset may overtake the handler's last write.
         uint32_t rest = 0;
     };
 
@@ -92,15 +92,15 @@ public:
     /// An interrupt came again and again without an end, and whatever the handler did the line stayed up: it is to be turned off. The job fails
     /// then, and recover() is needed. From any context.
     bool isStuck() const { return __atomic_load_n(&_stuck, __ATOMIC_SEQ_CST); }
-    /// The core's line stays up although its status says nothing: seen on a V3D 7.1.10, whatever was masked and through every
-    /// reset, while its jobs ended as they should. So the lines are to be turned off, and whoever waits calls look() now and then. Nothing fails.
+    /// The core's line stays up although its status says nothing: a V3D 7.1.10 may do that, whatever is masked and through every
+    /// reset, while its jobs end as they should. So the lines are to be turned off, and whoever waits calls look() now and then. Nothing fails.
     bool looksItself() const { return __atomic_load_n(&_looks, __ATOMIC_SEQ_CST); }
     /// What the handlers do, without an interrupt
     uint32_t look();
     /// Between jobs: the lines count again, and are to be turned on. If one is still up looksItself() is soon true again.
     void listenAgain();
     /// Without it nobody finds out why a line stays up. Before the first job. `readsMasks`: whether the core's register of its masks may be read.
-    /// It was read on a 7.1.10 and on no other, and a register that is not there ends the machine.
+    /// It is known to be there on a 7.1.10 and on no other, and a register that is not there ends the machine.
     void askLinesBy(V3DLineFunction ask, void *context, bool readsMasks) { _askLine = ask; _askContext = context; _readsMasks = readsMasks; }
     /// Between jobs, while looksItself(): notes how things are, and does the least first and then more, but no reset, until the line is quiet.
     /// It takes some 20 ms at most, and all of it is as it was after that. Returns whether the line is quiet. In V3DLineNotes.cpp, as the next one.
@@ -250,8 +250,8 @@ public:
         uint32_t inReset;       // interrupts that came during resets
     };
     Strange takeStrange();
-    /// One reset: the power controller's word (sms 0x000) around it. Its top bit stood in every start in which an interrupt line stayed up and somebody looked, and in no other
-    /// (28 December 2026, 14 of 219 starts of a V3D 7.1.10). No reset takes it away, and nobody knows what it means: so it is noted when it comes.
+    /// One reset: the power controller's word (sms 0x000) around it. Its top bit is set in a start in which an interrupt line stays up, and in no other, as far as is known
+    /// (a V3D 7.1.10, about one start in 16). No reset takes it away, and nobody knows what it means: so it is noted when it comes.
     struct Reset {
         static constexpr uint32_t kTopBit = 1u << 31;
         uint32_t number;            // since the start

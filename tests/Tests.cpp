@@ -1416,6 +1416,9 @@ everyProgramMayOpenTheGPUUnlessTheMachineStartsOtherwise()
         strncpy(name, program, sizeof(name) - 1);
         return V3DOpens::toProgram(name, clients, level);
     };
+    // what the kernel is told of WindowServer: yes without an argument, and no wherever it gets no GPU
+    CHECK(V3DOpens::toWindowServer(nullptr, V3DOpens::kMetal) && !V3DOpens::toWindowServer(nullptr, 1) && !V3DOpens::toWindowServer(nullptr, 0));
+    CHECK(V3DOpens::toWindowServer("Dock,WindowServer", 0) && !V3DOpens::toWindowServer("Dock", V3DOpens::kMetal) && !V3DOpens::toWindowServer("", V3DOpens::kMetal));
     // without an argument, as the driver ships: all of them, OpenGL's too
     CHECK(may("WindowServer", nullptr, V3DOpens::kMetal) && may("Safari", nullptr, V3DOpens::kMetal) && may("", nullptr, V3DOpens::kMetal) && V3DOpens::kOpenGL != 0);
     CHECK(may("Safari", nullptr, 1) && !may("WindowServer", nullptr, 1) && may("WindowServerX", nullptr, 1));

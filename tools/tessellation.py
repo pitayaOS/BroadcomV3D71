@@ -6,8 +6,8 @@
 
     <name> q|t <partition> <largest factor> <scale, 0: none> <winding, 1: counterclockwise> <six factors, a triangle's are the first four>
 
-Partitions are Metal's: 0 powers of two, 1 whole numbers, 2 fractional odd, 3 fractional even. An Apple M4 Max was given just these patches when it
-was looked at how it divides them, so neither they nor their order may change: tools/tessellation.c knows them by a digest."""
+Partitions are Metal's: 0 powers of two, 1 whole numbers, 2 fractional odd, 3 fractional even. What an Apple M4 Max makes of just these patches
+is in tools/tessellation.c as digests, so neither they nor their order may change."""
 import random
 
 MODES = ["pow2", "int", "odd", "even"]

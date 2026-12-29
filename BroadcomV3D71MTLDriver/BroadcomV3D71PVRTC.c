@@ -6,7 +6,7 @@
 //  BroadcomV3D71MTLDriver
 //
 //  PVRTC, for programs that come from the iPhone: V3D's texture unit does not know it, so the copy for sampling has its pixels. Written from the description of
-//  the format in the Khronos Data Format Specification 1.3, chapter 25, and compared with an Apple M4 by random blocks (tools/calls.m, "pvrtc").
+//  the format in the Khronos Data Format Specification 1.3, chapter 25; what random blocks come to on an Apple M4 is the measure (tools/calls.m, "pvrtc").
 //
 //  A block has two colours, and a weight for each of its pixels. The pictures that the first colours and the second ones of all blocks make are each enlarged to
 //  the size of the texture, mixed between the middles of four blocks, and the weight says where between the two a pixel lies. The picture is a tile: beyond an

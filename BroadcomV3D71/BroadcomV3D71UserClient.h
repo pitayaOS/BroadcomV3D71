@@ -27,7 +27,7 @@ class IOGPUDeviceUserClient : public IOUserClient {
 };
 
 /// The rules of some of macOS's services in a sandbox let them open this class and no other of a GPU's, so without it they should have
-/// no GPU (by the rules; not seen in macOS). The desktop, apps and Safari drew before it was here. What holds for a class holds for the
+/// no GPU (by the rules; it is not known to happen). The desktop, apps and Safari draw without it too. What holds for a class holds for the
 /// classes made from it too. As with the one above, Apple's own must not be in the same kernel: it needs IOGPUFamily.
 class AGXDeviceUserClient : public IOGPUDeviceUserClient {
     OSDeclareAbstractStructors(AGXDeviceUserClient)

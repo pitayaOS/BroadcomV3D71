@@ -12,11 +12,11 @@ Unspecialized|newRenderPipelineDescriptorForSpecialization	missing	Metal 4: a pi
 # -- ray tracing
 cceleration|ntersection|^MTLDevice supports(Raytracing|PrimitiveMotionBlur)|ray tracing	cannot	ray tracing: V3D has no unit for it (a walk through memory by a kernel would be very slow, and is not planned)
 # -- sparse, rates, places of samples
-[sS]parse|resourceStateCommandEncoder|^MTLResourceStateCommandEncoder|TextureAccessCounters	missing	sparse textures and buffers, with a heap or placed by the program: every texture has all of its memory (whether a V3D's page table can do it was not tried)
+[sS]parse|resourceStateCommandEncoder|^MTLResourceStateCommandEncoder|TextureAccessCounters	missing	sparse textures and buffers, with a heap or placed by the program: every texture has all of its memory (whether a V3D's page table can do it is not known)
 ^MTLRasterizationRateMap|asterizationRateMap|map of the drawing rate	cannot	maps of the drawing rate: V3D draws all of a picture alike (the whole picture could be drawn in several viewports)
 areProgrammableSamplePositionsSupported	cannot	places of samples of the program's own: V3D has fixed ones
 aster_order_group|areRasterOrderGroupsSupported	cannot	buffers and textures written in the order of what is drawn: V3D keeps no such order for memory
-post_depth_coverage	missing	the mask after the early depth test (nobody asked a V3D)
+post_depth_coverage	missing	the mask after the early depth test (what a V3D does is not known)
 124 values|, 2 views|supportsVertexAmplificationCount [48]	cannot	V3D hands over 64 values from a vertex to a fragment function; two views are drawn, more only the family Apple7 promises
 atomics of 64 bits	cannot	atomics of 64 bits: V3D's have 32
 # -- functions
@@ -40,18 +40,18 @@ a buffer of (2048|4096) MiB|^MTLDevice maxBufferLength|texture buffer of 256 mil
 # -- families
 ^MTLGPUFamily(Apple[4-9]|Common3|Metal3)	missing	families answered NO, and what they promise that is missing stands in the lines above
 # -- formats
-(B5G6R5|A1BGR5|ABGR4|BGR5A1)Unorm (read and )?written|(GBGR|BGRG)422 (written|read and written|with smaller)	forbidden	Apple's table gives the four packed formats of 16 bits and the two of films no writing by a function (this Mac's GPU was only asked for a pipeline)
-(Uint|Sint) with smaller levels made	forbidden	whole numbers cannot be mixed: Metal's checks refuse smaller levels of them (this Mac's GPU was not asked)
+(B5G6R5|A1BGR5|ABGR4|BGR5A1)Unorm (read and )?written|(GBGR|BGRG)422 (written|read and written|with smaller)	forbidden	Apple's table gives the four packed formats of 16 bits and the two of films no writing by a function (this Mac's GPU is only asked for a pipeline)
+(Uint|Sint) with smaller levels made	forbidden	whole numbers cannot be mixed: Metal's checks refuse smaller levels of them (this Mac's GPU is not asked)
 8 samples	forbidden	8 samples a pixel: no Mac with Apple's chip has them either
 \(after macOS 26\.5\)	missing	what came after macOS 26.5: textures with three channels, more kinds of tensors, the progress of kernels. The system on the Pi does not ask for it
-read and written by a function \| yes	other	it works; this Mac's GPU was only asked for its tier
+read and written by a function \| yes	other	it works; this Mac's GPU is only asked for its tier
 # -- nothing to give, or no object of the kind in this program
 ^MTL(Drawable|FunctionLog|FunctionLogDebugLocation|CommandBufferEncoderInfo|IOScratchBuffer|IOScratchBufferAllocator|ObjectPayloadBinding) 	untried	no such object here: drawables (tools/frame.sh), logs of functions, states of encoders (tools/calls.m), scratch buffers of the program's own, bindings of object functions
 # -- another answer
 gpuResourceID|gpuAddress|registryID|heapOffset|currentAllocatedSize|recommendedMaxWorkingSetSize|^MTLDevice (name|queryTimestampFrequency)|maxArgumentBufferSamplerCount|maximumConcurrentCompilationTaskCount|heapTextureSizeAndAlign	other	numbers and names that belong to a GPU
 ^MTL(Compute|Render)PipelineState (maxTotalThreads|threadExecutionWidth|imageblock|objectThreadExecutionWidth|meshThreadExecutionWidth)	other	widths of this GPU; 0 for what a pipeline does not have, where Apple's gives a number all the same
 minimumTextureBufferAlignment	other	64 bytes, which is what V3D's textures over buffers want
-^MTLIndirect(Compute|Render)Command .* \| done, completed, (counted|drawn)	other	it works; this Mac's GPU was not given the job
+^MTLIndirect(Compute|Render)Command .* \| done, completed, (counted|drawn)	other	it works; this Mac's GPU is not given the job
 ^MTLResidencySet (request|end)Residency	other	nothing to do: all memory is always there
 ^MTLIOCommandBuffer tryCancel	other	the reading was given up before it began, as asked; this Mac's was quicker
 ^a buffer of (256|512|1024) MiB	other	it is made

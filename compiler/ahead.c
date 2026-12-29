@@ -394,7 +394,7 @@ goes_ahead(nir_function_impl *impl)
 }
 
 /* What a loop reads of a buffer behind a bounds check, `if (0 <= x && x < width) v = b[x];`, is read without the branch: a lane for which it does not hold reads the
- * buffer's first bytes, and then takes what it would have had without. The branch cost more than that, and the check nearly always holds. `beyond` gets how many bytes
+ * buffer's first bytes, and then takes what it would have had without. The branch costs more than that, and the check nearly always holds. `beyond` gets how many bytes
  * have to be there for that. */
 static bool
 is_short_read(nir_block *block, uint32_t optional)

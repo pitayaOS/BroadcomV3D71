@@ -5,7 +5,7 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
    registers run out, the half that was just taken apart is put aside in memory, which takes a thread switch, and the second word
    is read after it. On V3D 7.1 (a Raspberry Pi 5) the words then come out mixed up: (blue, alpha, blue, alpha) for whole areas,
    other mixtures at edges, and not the same in each run. Core Animation's general fragment function, some 36,000 instructions,
-   gets there. Both words are now read first, and what a read gives is not put aside.
+   gets there. With this both words are read first, and what a read gives is not put aside.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -57,8 +57,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
    - vir_live_variables: an entry for each temp that a block names, and a walk only where a temp is live, in place of six sets of all temps for each block.
    - vir_register_allocate: a temp's range is compared only with those that have not ended when it starts. The graph is made by the same calls in the same order.
    - vir_register_allocate: an attempt that may not put values aside in memory is given up at once where more of them are needed at one place than there are registers.
-   - The second strategy, which leaves loops and reads as they are, is left out where more than 40 values are needed at once: it makes four threads of two, and more work (21 filters timed: none is
-     faster by it, one slower). Of a program with more than 4096 temps the first of the strategies for two threads that works is taken: each takes as long as the first and puts nearly as much aside
+   - The second strategy, which leaves loops and reads as they are, is left out where more than 40 values are needed at once: it makes four threads of two, and more work (of filters none is
+     faster by it, and one slower). Of a program with more than 4096 temps the first of the strategies for two threads that works is taken: each takes as long as the first and puts nearly as much aside
      (199 and 226 against 198 and 225 for one of them). These two change some programs.
 
 --- a/src/broadcom/compiler/v3d_compiler.h
@@ -1331,7 +1331,7 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
          /* Debug option to force a bit of TMU spilling, for running
           * across conformance tests to make sure that spilling works.
 
-3. An instruction that this compiler does not know makes the compile fail. It ended the process, which may be WindowServer.
+3. An instruction that this compiler does not know makes the compile fail. In Mesa it ends the process, which may be WindowServer.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -1369,7 +1369,7 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
  
 
 4. A program can have the address of a buffer, for a pointer that is into one of several buffers: which, it finds out while it runs.
-   Mesa's compiler takes such addresses (global memory), but had no way to give out a storage buffer's.
+   Mesa's compiler takes such addresses (global memory), but has no way to give out a storage buffer's.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -1387,9 +1387,9 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
  
          case nir_intrinsic_get_ssbo_size:
 
-5. The upper half of a word, read as a float of 16 bits, is taken from the word itself and not from the word shifted down. The pass
-   read through NULL if how far it is shifted was chosen by a condition: "half *radii; radii[x > 0.5 ? 1 : 0]" ended the process. And
-   it took the word after something else was written into it, in a loop, which gave a wrong number.
+5. The upper half of a word, read as a float of 16 bits, is taken from the word itself and not from the word shifted down. Mesa's pass
+   reads through NULL if how far it is shifted is chosen by a condition: "half *radii; radii[x > 0.5 ? 1 : 0]" ends the process. And
+   it takes the word after something else is written into it, in a loop, which gives a wrong number.
 
 --- a/src/broadcom/compiler/vir_opt_alu.c
 +++ b/src/broadcom/compiler/vir_opt_alu.c
@@ -1412,7 +1412,7 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 
 6. The greatest number that a shift right with the sign can give: of a number that may be negative it is not that number, since the
    ones that come in from above make it greater. Comparisons and minima of sign-extended bytes and shorts with a small negative
-   number were left out because of it.
+   number are left out in Mesa because of it.
 
 --- a/src/compiler/nir/nir_range_analysis.c
 +++ b/src/compiler/nir/nir_range_analysis.c
@@ -1427,10 +1427,10 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
     }
 
 7. Whether a texture's numbers come back in 16 bits or in 32 is asked by the sampler, for OpenGL gives each texture one of its own.
-   In Metal one sampler serves many textures, a picture of 8 bits a channel and a depth of 32: the depth came back in 16. It is
-   asked by the texture now, whose number the translator puts into backend_flags; a comparison's numbers come back in 16 bits.
+   In Metal one sampler serves many textures, a picture of 8 bits a channel and a depth of 32: the depth would come back in 16. It is
+   asked by the texture here, whose number the translator puts into backend_flags; a comparison's numbers come back in 16 bits.
    And how far beside its place a texture is sampled has a third number where the texture has three dimensions, also when the program works
-   it out: GL has only offsets that are known there, and the third was left out without a word.
+   it out: GL has only offsets that are known there, and Mesa leaves the third out without a word.
 
 --- a/src/broadcom/compiler/v3d_tex.c
 +++ b/src/broadcom/compiler/v3d_tex.c
@@ -1508,9 +1508,9 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
                          last_inst = c->defs[result.index];
                  }
 
-8. A value made in a loop and used after it was wrong in threads that left the loop before others of their sixteen: those went on
-   through the loop, and each pass wrote the value in all lanes (random kernels, tools/fuzz.sh, 2026-12-21). Mesa's other compilers
-   for machines of this kind close their loops first (nir_convert_to_lcssa); this one does now.
+8. A value made in a loop and used after it is wrong in threads that leave the loop before others of their sixteen: those go on
+   through the loop, and each pass writes the value in all lanes (random kernels show it: tools/fuzz.sh). Mesa's other compilers
+   for machines of this kind close their loops first (nir_convert_to_lcssa); with this item this one does too.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -1532,9 +1532,9 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
          if (c->s->info.stage == MESA_SHADER_FRAGMENT) {
 
 9. A read through unifa takes its address from one lane. Under non-uniform control flow that lane may be off, and the offset, though
-   the same in all lanes that are on, then is there only if every lane computes it. An offset that a lookup had read was let through:
-   the lane had read nothing, and the program read at a random address (random kernels, 2026-12-21). Now only an offset is taken that
-   comes from constants and uniforms, or from what all lanes did.
+   the same in all lanes that are on, then is there only if every lane computes it. Mesa lets an offset through that a lookup has read:
+   the lane has read nothing, and the program reads at a random address (tools/fuzz.sh). With this only an offset is taken that
+   comes from constants and uniforms, or from what all lanes do.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -1607,8 +1607,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
  
 
 10. Threadgroup memory at one place is another word for each threadgroup, and sixteen threads can be of several (threadgroups whose size
-   is no multiple of 16). The analysis that says what is the same in all lanes knew this of the threadgroup's number and not of its
-   memory (random kernels, 2026-12-21).
+   is no multiple of 16). Mesa's analysis of what is the same in all lanes knows this of the threadgroup's number and not of its
+   memory (tools/fuzz.sh).
 
 --- a/src/compiler/nir/nir_divergence_analysis.c
 +++ b/src/compiler/nir/nir_divergence_analysis.c
@@ -1626,8 +1626,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
     case nir_intrinsic_load_global:
 
 11. Fragment programs that look at the other pixels of their square, by a derivative, a texture's level or a quad group: the pixels
-   beside the primitive's edge were taken out of a loop as soon as the primitive's own had left it, and what the loop made of
-   them was wrong, for the primitive's pixels too (scenes squaresturns and slopesturns). They stay in it now as long as they
+   beside the primitive's edge are taken out of a loop in Mesa as soon as the primitive's own have left it, and what the loop makes of
+   them is wrong, for the primitive's pixels too (scenes squaresturns and slopesturns). Here they stay in it as long as they
    need, but for programs that write memory, whose loops might wait for what these pixels do not write.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
@@ -1655,8 +1655,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
  
 
 12. A shift by a constant takes the lowest bits of how far. The mask around it is dropped by one pass and the constant folded by another,
-    which left "shift right by 0x230" where 16 is meant: right, but no later pass knew it for the upper half of a word. The mask is
-    worked out now. 0.6% fewer instructions over Apple's functions; more with matrices of half floats.
+    which leaves "shift right by 0x230" where 16 is meant: right, but no later pass knows it for the upper half of a word. The mask is
+    worked out here. 0.6% fewer instructions over Apple's functions; more with matrices of half floats.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -1707,8 +1707,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
                  NIR_PASS(progress, s, nir_opt_intrinsics);
                  NIR_PASS(progress, s, nir_opt_idiv_const, 32);
 
-13. An array inside a function went to memory although the places it is asked for are known once the numbers are worked out. They are
-    worked out first now, for programs that have such an array. When registers run out that way the compiler does without it. Little over
+13. An array inside a function goes to memory in Mesa although the places it is asked for are known once the numbers are worked out. They are
+    worked out first here, for programs that have such an array. When registers run out that way the compiler does without it. Little over
     all (0.2%), much for a few dozen functions with small tables (677 to 172 instructions).
 
 --- a/src/broadcom/compiler/vir.c
@@ -1771,8 +1771,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
                   0,
                   glsl_get_natural_size_align_bytes,
 
-14. Two comparisons that are both to hold, or one of them, stay in the flags: the second goes into them with its own instruction. Each was
-    made a word of ones or noughts before, the words put together and compared with nought. 1% fewer instructions over all, 2 to 4% in
+14. Two comparisons that are both to hold, or one of them, stay in the flags: the second goes into them with its own instruction. Mesa makes
+    each a word of ones or noughts, puts the words together and compares them with nought. 1% fewer instructions over all, 2 to 4% in
     vertex functions.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
@@ -1784,8 +1784,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 -/* Turns a NIR bool into a condition code to predicate on. */
 +/* BroadcomV3D71: two conditions that are both to hold, or one of them, are found
 + * out in the flags: the first sets A, and each further one goes into it with
-+ * its own comparison (UF). Else each comparison was made a word of ones or
-+ * noughts, the words put together, and the result compared with nought.
++ * its own comparison (UF). Mesa makes each comparison a word of ones or
++ * noughts, puts the words together, and compares the result with nought.
 + */
 +#ifndef PAIR_WORTH
 +#define PAIR_WORTH(alu) list_is_singular(&(alu)->def.uses)
@@ -1949,7 +1949,7 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
          uint64_t *qpu_insts;
          uint32_t qpu_inst_count;
 
-15. The instruction that works out a value for the texture unit writes it there itself, in the place of the copy that did. The order of the
+15. The instruction that works out a value for the texture unit writes it there itself, in the place of the copy that does. The order of the
     writes stays. 0.6% fewer instructions. The simulator (tools/qpu-run.c) mixes no pixels: compare pictures on a V3D after a
     change here.
 
@@ -1996,7 +1996,7 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 + * @file vir_opt_merge_tmu_writes.c
 + *
 + * What a lookup or a store wants is written into the TMU's registers in an
-+ * order, and each such write was a MOV of a value worked out before:
++ * order, and each such write is a MOV in Mesa, of a value worked out before:
 + *
 + *   fadd t9, t4, t5
 + *   mov tmus, t9
@@ -2175,8 +2175,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 +}
 
 16. A word read at an odd place that is known (an offset that a buffer's contents give) is read in pieces, and the last of them has fewer
-    bytes than the word that was asked for there: no piece at all, again and again, until the list of pieces had written over the
-    stack and the process ended. The rest of the word is read in halves or bytes now.
+    bytes than the word that is asked for there: in Mesa no piece at all, again and again, until the list of pieces has written over the
+    stack and the process ends. With this the rest of the word is read in halves or bytes.
 
 --- a/src/broadcom/compiler/v3d_nir_lower_load_store_bitsize.c
 +++ b/src/broadcom/compiler/v3d_nir_lower_load_store_bitsize.c
@@ -2194,11 +2194,11 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
           * And only up to 4 components for 32 bit.
           */
 
-17. Large functions that must put values aside took too long to compile: one of 12,000 instructions more than 30 s on a Raspberry Pi. Over nine
-    tenths of that went into giving out registers. Now where each value is used is noted once, instead of two walks over the whole
+17. Large functions that must put values aside take too long to compile: one of 12,000 instructions more than 30 s on a Raspberry Pi. Over nine
+    tenths of that go into giving out registers. With this where each value is used is noted once, instead of two walks over the whole
     program for each value put aside; the graph's colouring looks at 3 bytes of a node instead of a structure of 32; the values put aside
     are taken out of their neighbours' lists all at once; and a large program is done when the first way of compiling it succeeds,
-    where it was tried in up to four ways. Nine slow functions: 8.3 s before, 2.5 s after, on a Mac. All but the last of these give
+    where Mesa tries up to four ways. Nine slow functions: 8.3 s without this, 2.5 s with it, on a Mac. All but the last of these give
     the same programs, bit for bit (tools/compiletimes.c).
 
 --- a/src/broadcom/compiler/vir.c
@@ -2242,9 +2242,9 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 + * it inserts name no older temp than spill_base; and what it removes is
 + * written for the spilled temp alone.
 + *
-+ * Without it every single spill was two walks over the whole program, whose
++ * Without it every single spill is two walks over the whole program, whose
 + * instructions lie all over the memory: a kernel of 12,000 instructions that
-+ * puts 600 values aside took a Raspberry Pi more than 30 s.
++ * puts 600 values aside takes a Raspberry Pi more than 30 s.
 + */
 +struct spill_use {
 +        struct qinst *inst;
@@ -2842,7 +2842,7 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 18. A vertex function that stores what it reads: only the program for sorting triangles by tile does so, and the program for drawing may then
     read fewer attributes than that one, or none. Mesa takes it for granted that it is the other way round, and makes room for the first
     attribute, which has to be read where a vertex's or an instance's number is (the GPU's fault GFXH-1602), in the program for sorting
-    alone. Both do now, and the place is counted.
+    alone. With this both do, and the place is counted.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -2879,9 +2879,9 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
  
 
 19. A value that is put aside under a condition is stored for the primitive's pixels alone. A pixel beside its edge, which runs along for the
-    others of its square, lost what it had: a wrong slope for its neighbours, and since change 11 a loop without end where the loop's counter
-    was put aside (dEQP-VK.graphicsfuzz.cov-dfdx-dfdy-after-nested-loops). In fragment programs that look at the other pixels of a square
-    the store is for the whole square now, and lanes that the condition leaves out store at a place of no use.
+    others of its square, loses what it has: a wrong slope for its neighbours, and with change 11 a loop without end where the loop's counter
+    is put aside (dEQP-VK.graphicsfuzz.cov-dfdx-dfdy-after-nested-loops). In fragment programs that look at the other pixels of a square
+    the store is for the whole square here, and lanes that the condition leaves out store at a place of no use.
 
 --- a/src/broadcom/compiler/vir_register_allocate.c
 +++ b/src/broadcom/compiler/vir_register_allocate.c
@@ -3003,12 +3003,12 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
          BITSET_WORD *spillable;
  
 
-20. A twelfth of the compiler's own instructions is spared, and the programs stay the same to the last byte (counted over 1,300 of macOS's
+20. A twelfth of the compiler's own instructions is spared, and the programs stay the same to the last byte (counted over macOS's
    functions):
    - v3d_optimize_nir goes round until nothing changes, so its last round is for nothing. A pass that has found nothing since anything
      last changed is left out.
-   - nir_schedule kept a set of instructions for each value and looked each node up in a table. Both are arrays by number now.
-   - nir_opt_gcm hashed every instruction to find those that both sides of an if have. Only what is in an if is hashed.
+   - nir_schedule keeps a set of instructions for each value and looks each node up in a table. Both are arrays by number here.
+   - nir_opt_gcm hashes every instruction to find those that both sides of an if have. Here only what is in an if is hashed.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -3194,7 +3194,7 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
  
 -   /* Mapping from nir_def * to a struct set of
 -    * instructions remaining to be scheduled using the register.
-+   /* BroadcomV3D71: what was a hash table of sets of instructions, a table of nodes
++   /* BroadcomV3D71: in place of a hash table of sets of instructions, a table of nodes
 +    * and a set of defs. An instruction's uses of a def are marked one after the other
 +    * when it is scheduled, so a count and the last instruction say the same.
      */
@@ -3604,8 +3604,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
                                         value_number ? NULL : weak_gvn)) {
           state.progress = true;
 
-21. A fragment program that looks nothing up had its last thread switch as its first instruction, and nothing to put into the two slots after
-   it. The switch waits for two varyings now, which take as long. One or two instructions less in a dozen of the desktop's functions (a layer
+21. A fragment program that looks nothing up has its last thread switch as its first instruction in Mesa, and nothing to put into the two slots after
+   it. Here the switch waits for two varyings, which take as long. One or two instructions less in a dozen of the desktop's functions (a layer
    of one colour: 11 to 9), more in none.
 
 --- a/src/broadcom/compiler/qpu_schedule.c
@@ -3632,17 +3632,17 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 
 22. Fragment programs are looked through once more when all else is done (vir_opt_further), for MOVs that another instruction can do:
    - A colour is written to the tile by the instruction that makes it, as 15 has it for the texture unit. And what is worked out of a varying
-     is written to the texture unit from where it stands: it reads rf0, which the next varying changes, so 15 could not take it down.
+     is written to the texture unit from where it stands: it reads rf0, which the next varying changes, so 15 cannot take it down.
    - An FMOV that makes a float of 16 bits of a result goes: the instruction before writes the half itself, where the numbers show that
      its bits are the same. For a sum or a product both numbers have to be halves. Then rounding to 32 bits first makes no difference:
-     tried with all 2^32 pairs, and it follows from 24 being twice 11 and two more. (What a V3D makes of others is not known.)
+     it holds for all 2^32 pairs, and it follows from 24 being twice 11 and two more. (What a V3D makes of others is not known.)
    - An FMOV that makes a float of 32 bits of a half goes: the MOV after it reads the half.
-   - A choice of two values was made with two MOVs. The instructions that work the values out write them there, the second one under the
+   - A choice of two values is made with two MOVs in Mesa. The instructions that work the values out write them there, the second one under the
      condition of the choice. Not UMUL24, for what 7 says.
-   A few programs would get longer, and one lost threads. So the program as it was before is kept, both get their
+   A few programs would get longer, and one would lose threads. So the program as it is before this is kept, both get their
    registers and are scheduled, and the better one is taken. This takes a sixth more time for a fragment function, more than half of which 20
    gives back. Programs of more than 4096 values are not made twice, for that takes too long. Vertex functions and kernels are left as they are.
-   With 21, over the 3,234 different fragment functions of macOS that compile: 1.7 % fewer instructions, 2,104 shorter, none with fewer
+   With 21, over the different fragment functions of macOS that compile: 1.7 % fewer instructions, two in three shorter, none with fewer
    threads, two with four threads instead of two, and one of these two is the only one that is longer. All of it changes no bit of a result.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
@@ -4383,11 +4383,11 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 +        return progress;
 +}
 
-23. A register that a program starts with (rf2 and rf3 of a kernel, rf1 to rf3 of a fragment program) was written over before it was read,
+23. A register that a program starts with (rf2 and rf3 of a kernel, rf1 to rf3 of a fragment program) may be written over in Mesa before it is read,
     when the copy of the one read before it is put aside in memory: the store comes between the two reads, and its copy, its place or its
-    TMUWT could get the other's register. A kernel then took any number for its threads' own: MPSGraph's sort gave wrong numbers without a
+    TMUWT can get the other's register. A kernel then takes any number for its threads' own: MPSGraph's sort gives wrong numbers without a
     word. Mesa keeps such temps away from these registers for what sets up the place in memory, but not for the first stores, and not once
-    its search for a register comes round to the first ones again. Now for both; and a program that still has it is not taken.
+    its search for a register comes round to the first ones again. Here for both; and a program that still has it is not taken.
 
 --- a/src/broadcom/compiler/vir_register_allocate.c
 +++ b/src/broadcom/compiler/vir_register_allocate.c
@@ -4494,10 +4494,10 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 
 24. A lookup's texture may come from a register: a source nir_tex_src_texture_handle is the address of the texture's record, the same for all lanes
     that are on, and goes into the register tmuc, which Mesa names and never writes, in the place of the word that wrtmuc takes from the uniforms.
-    Only programs that the driver makes with V3DC_TEXTURE_ROWS have such a source. It ran in tools/qpu-run.c alone: no V3D has shown yet that it takes
+    Only programs that the driver makes with V3DC_TEXTURE_ROWS have such a source. It works in the simulator (tools/qpu-run.c); it is untried whether a V3D takes
     the word from there. And a phi at a loop's exit is one number and not four: a lookup in such a loop, which takes turns for the threads that mean
-    different textures, gave the first of its four numbers alone, as mov and its like take one here (in programs with such a source
-    alone: no other was found that this makes wrong, and five of macOS's 14,075 become 1 or 2 instructions shorter by it).
+    different textures, would give the first of its four numbers alone, as mov and its like take one here (in programs with such a source
+    alone: no other is known that this makes wrong, and five of macOS's become 1 or 2 instructions shorter by it).
 
 --- a/src/broadcom/compiler/v3d_tex.c
 +++ b/src/broadcom/compiler/v3d_tex.c
@@ -4664,14 +4664,14 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
     the kernel is compiled (its sizes are arguments, as in most kernels of OpenCL). Lookups of four rounds are then made at once, and one thread
     switch and one wait serve them all; and three of four branches, with their three slots, go away.
     - nir_opt_loop_unroll: rounds_at_once and unroll_in_groups for loops with a known count; groups_first puts, in front of a loop whose count is
-      not known, one that does four rounds as long as there are four to do, and leaves the rest to the loop as it was. Only for loops of at most 100
+      not known, one that does four rounds as long as there are four to do, and leaves the rest to the loop as it is. Only for loops of at most 100
       instructions with a lookup, with one way out, and no more than 800 instructions a program are added. nir_shader::rounds_in_groups says how many
       were, no_groups switches it off: compiler/pipeline.c makes a program again without them where they cost threads or put values aside.
     - vir.c, strategy 2: a program that needs more than 40 registers at once would get four threads as a loop, and is slower for it than written out
       with two (measured on a 7.1.10, 5 x 5 samples: 2.36 ms and 2.20 ms), so it is not taken where it leaves a loop that strategy 0 does not have.
     - nir_range_analysis: a loop's counter has the low bits at zero that its start and its step have.
     Counted in the simulator, instructions run for each 16 threads (with compiler/webs.c, which is not Mesa's): a 3 x 3 convolution 2451 -> 1551,
-    a product of matrices 337 -> 243. Of 12,135 kernels of macOS 88 get more threads, 11 fewer; 154 put less aside, 28 more.
+    a product of matrices 337 -> 243. Of 1,000 kernels of macOS 7 get more threads, 1 fewer; 13 put less aside, 2 more.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -5273,8 +5273,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
  
 
 26. Lanes that go different ways cost fewer instructions. Counted in the simulator for each 16 threads, against item 25: a way through a tree of
-    boxes 25,202 -> 18,201, particles that test every other one 32,369 -> 25,959. The 12,135 kernels of macOS are 10.6 % shorter in all.
-    - A lane that is off had the number of the block that it waits for, which is a uniform. It has a number by how deep the ifs and loops stand
+    boxes 25,202 -> 18,201, particles that test every other one 32,369 -> 25,959. The kernels of macOS are 10.6 % shorter in all.
+    - A lane that is off has the number of the block that it waits for in Mesa, which is a uniform. Here it has a number by how deep the ifs and loops stand
       (mask_label): the further out, the greater. One umax then puts lanes to sleep and leaves those that sleep longer, one comparison tells who
       waits outside, and the numbers are small enough to stand in the instruction.
     - An if: the flags of its condition and of who is on become one (ntq_active_and) and stay for its first part, so the branch stands right behind
@@ -5285,7 +5285,7 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
     - fill_branches: slots behind a branch that nothing before it can fill take harmless arithmetic from the block that it jumps over. The scheduler
       makes the flags of a branch early for the same reason.
     - Groups of rounds (25) only where all lanes have the same count.
-    Of the 12,135 kernels one gets fewer threads by it; 30 others are as before item 25, written out with two threads.
+    Hardly one of 10,000 kernels gets fewer threads by it; one in 400 is as without item 25, written out with two threads.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -6108,14 +6108,14 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 
 27. Lookups of several rounds go together although an `if` stands between the rounds, and conditions read numbers of a loop as they are.
     - v3d_nir_gather_lookups: a loop that has several rounds in one (25) and writes nothing makes the lookups of the later rounds with those of
-      the first, as far as their places are known there. nir_schedule looks at one block at a time and could not.
+      the first, as far as their places are known there. nir_schedule looks at one block at a time and cannot.
     - ntq_get_alu_parent: a comparison goes straight into the flags also when it reads a register of NIR (a loop's counter, a number that two ways
       leave), as long as its block is the one that is being made and does not write the register after it.
     - Groups of rounds for loops of up to 200 instructions; nir_shader::most_in_group sets how many rounds at most, and groups_given_up says that
-      v3d_compile had them and took a program without. compiler/pipeline.c tries two rounds then, and one.
+      v3d_compile() took a program without them. compiler/pipeline.c tries two rounds then, and one.
     With compiler/ahead.c, which is not Mesa's, counted in the simulator for each 16 threads: three kernels of balls that meet, all pairs,
-    25,959 -> 16,242, 44,132 -> 30,645 and 44,866 -> 25,942 instructions. Of 12,135 kernels of macOS 217 put less aside and 41
-    more, 5 get four threads and 2 lose them.
+    25,959 -> 16,242, 44,132 -> 30,645 and 44,866 -> 25,942 instructions. Of 10,000 kernels of macOS 180 put less aside and 34
+    more, 4 get four threads and 2 lose them.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -6517,8 +6517,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 
 28. A load is not taken out of a loop, or to before a condition, where only that says that its place is one of memory. nir_opt_gcm puts what a loop
     calculates anew each round in front of it. A load of global memory, or of a buffer at a place that was calculated, may stand behind an earlier
-    break that says whether there is anything: in front of the loop it read from an address that is nowhere, and the job ended (tools/fuzz.sh).
-    Now it stays, unless it says that it may be read at any time (ACCESS_CAN_SPECULATE).
+    break that says whether there is anything: in front of the loop it reads from an address that is nowhere, and the job ends (tools/fuzz.sh).
+    Here it stays, unless it says that it may be read at any time (ACCESS_CAN_SPECULATE).
 
 --- a/src/compiler/nir/nir_opt_gcm.c
 +++ b/src/compiler/nir/nir_opt_gcm.c
@@ -6570,8 +6570,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 
 
 29. A function's own array that a short loop goes through stays in registers. An array whose places are known is made of values before what is left goes into
-    memory (item 13's known_places()), but a loop over it was written out only afterwards, so a window of 3 x 3 pixels, filled in a loop, went through memory:
-    17 lookups and 105 instructions for a filter of such a window, now none and 67. Now such loops are written out there, by the rules that hold for all loops.
+    memory (item 13's known_places()), but a loop over it is written out only afterwards, so a window of 3 x 3 pixels, filled in a loop, goes through memory:
+    17 lookups and 105 instructions for a filter of such a window, and with this none and 67. Such loops are written out there, by the rules that hold for all loops.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -6592,8 +6592,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 
 30. LLVM writes x * 16 + 3 as x * 16 | 3. Where the bits of the constant are 0 in the other number for certain, and the result goes on into a place in memory, it is a
     sum again: neighbouring lookups are known for neighbours and go together, and the constant joins the address, in the place of an `or` and a shift for each
-    lookup. A copy of 16 numbers a thread has 179 instructions instead of 222. Of 2,027 of macOS's kernels 89 are shorter and 17 longer, 0.25 % less in all. Not where
-    registers were too few already and loops stay as they are, for the constants need some.
+    lookup. A copy of 16 numbers a thread has 179 instructions instead of 222. Of 1,000 of macOS's kernels 44 are shorter and 8 longer, 0.25 % less in all. Not where
+    registers are too few already and loops stay as they are, for the constants need some.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -6696,8 +6696,8 @@ BroadcomV3D71's changes to Mesa 26.3.2, which tools/shaders.sh applies to its co
 lookups: v3d_nir_join_words() (vir.c). A vector that goes beyond 16 bytes goes on at their start, so the lookup 16 bytes further on brings what is missing, each
 word where it is missed; the last lookup begins at the last word. Three or four words take two lookups in the place of three or four, nine take three. Only in
 blocks whose lookups take longer than their instructions, and only with nir_shader.words_wrap. That a V3D reads so is Mesa's word (mem_vectorize_callback); no V3D
-does, and item 39 takes all of this out again. Counted in the simulator for each 16 threads: a blur of nine pixels of three floats 270 instructions and
-21 lookups, before 233 and 30; a lookup unit takes as long for one lookup as its QPUs for 16 instructions.
+does, and item 39 takes all of this out. Counted in the simulator for each 16 threads: a blur of nine pixels of three floats 270 instructions and
+21 lookups, without it 233 and 30; a lookup unit takes as long for one lookup as its QPUs for 16 instructions.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -7010,11 +7010,11 @@ does, and item 39 takes all of this out again. Counted in the simulator for each
     clone_var_list(&state, &ns->variables, &s->variables);
 
 32. A kernel whose lookups bring what several lanes asked for (compiler/sharing.c), which says so with nir_shader.lookups_shared, has many numbers from few
-lookups, and the scheduler of NIR made them all at once: twice as many as there are registers. For these kernels alone, vir.c has v3d_nir_use_late() in its place,
+lookups, and the scheduler of NIR makes them all at once: twice as many as there are registers. For these kernels alone, vir.c has v3d_nir_use_late() in its place,
 which keeps the order they are written in, and makes the numbers of other lanes where each is used first; v3d_nir_words_into_loops() reads a constant buffer's
 words in the loop that alone uses them, where a word is a signal beside another instruction and not a register for all of the loop; and
 vir_keep_sums_in_place() gives a sum that a loop adds to, and the steps in between that nobody else reads, one register and not two. A convolution of neural
-networks (32 channels, 3 x 3) in the simulator, for each 16 threads: 8,956 instructions and 512 lookups, before 13,651 and 1,157, with
+networks (32 channels, 3 x 3) in the simulator, for each 16 threads: 8,956 instructions and 512 lookups (13,651 and 1,157 where none is shared), with
 nothing put aside; without this item 732 instructions long and 640 bytes put aside for each lane.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
@@ -7310,10 +7310,10 @@ nothing put aside; without this item 732 instructions long and 640 bytes put asi
     ns->most_in_group = s->most_in_group;
  
 
-33. A thread's place in its workgroup is its number divided by the workgroup's width and height, and what is left. Mesa made these divisions before the size was
+33. A thread's place in its workgroup is its number divided by the workgroup's width and height, and what is left. Mesa makes these divisions before the size is
 folded to a number, and so in the general way: a multiplication by a reciprocal and two corrections each, some 30 instructions for every thread of a kernel with
-workgroups of two dimensions, where 16 x 16 takes a shift and a mask. vir.c now folds first, before nir_opt_idiv_const. A kernel that copies a
-picture's pixels has 24 instructions, before 53; of 60 other kernels 45 are shorter by 5 to 36, none longer.
+workgroups of two dimensions, where 16 x 16 takes a shift and a mask. Here vir.c folds first, before nir_opt_idiv_const. A kernel that copies a
+picture's pixels has 24 instructions, without this 53; of other kernels three in four are shorter by 5 to 36, none longer.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -7344,9 +7344,9 @@ picture's pixels has 24 instructions, before 53; of 60 other kernels 45 are shor
     - For all programs: a register that no sleeping lane wants when it wakes is written
       in all lanes, without flags.
     - For all programs: copies of vectors that nir_trivialize_registers makes are split;
-      the backend wrote their first number only.
+      the backend writes their first number only.
     A blur of half floats, 31 wide: 2,160 instructions and 503 values put aside or
-    fetched before, 720 and none after.
+    fetched without this, 720 and none with it.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -8918,8 +8918,8 @@ Only to compare the two on a V3D, and to find a fault.
     clone_var_list(&state, &ns->variables, &s->variables);
 
 36. A vector of words may begin at any word (nir_shader.reads_on, writes_on; V3DC_READS_ON and V3DC_WRITES_ON in compiler/pipeline.h). Mesa cuts vectors that may go
-beyond 16 bytes into single words, each a lookup of its own, since they would go on at the start of the 16 bytes. A V3D 7.1.10 does not do that: what it wrote for 26
-kernels is what reading on gives, in all of 208 buffers. Only for V3D 7.1.10 and 7.1.7, which have shown it for reads and writes.
+beyond 16 bytes into single words, each a lookup of its own, since they would go on at the start of the 16 bytes. A V3D 7.1.10 and a 7.1.7 do not do that: they
+read and write on beyond the 16 bytes (tools/vectors.m shows it). Only for these two: of others it is not known.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -8984,12 +8984,12 @@ kernels is what reading on gives, in all of 208 buffers. Only for V3D 7.1.10 and
     clone_var_list(&state, &ns->variables, &s->variables);
 
 
-37. A small array of a function's own whose place only the thread knows (a table of four steps, the nine pixels around one) was in memory: a lookup, 16 clocks for 16
-threads, for each number written or read, and a table of constants was written anew by each thread. v3d_nir_small_arrays_in_registers() (vir.c) makes choices of them
-where that is a fifth cheaper by its count, with at most 32 numbers, and 12 where registers were too few. And v3d_nir_count_rounds() finds the rounds of a loop that ends where a
+37. A small array of a function's own whose place only the thread knows (a table of four steps, the nine pixels around one) is in memory in Mesa: a lookup, 16 clocks for 16
+threads, for each number written or read, and a table of constants is written anew by each thread. v3d_nir_small_arrays_in_registers() (vir.c) makes choices of them
+where that is a fifth cheaper by its count, with at most 32 numbers, and 12 where registers are too few. And v3d_nir_count_rounds() finds the rounds of a loop that ends where a
 number that goes on through two loops is some more than at its start, as LLVM writes the inner loop of n[i++]: then it is written out, and all places are known.
-Counted in the simulator, clocks for 16 threads as the larger of instructions and 16 x lookups: a table of six colours 334, before 544; three by three neighbours 61 instructions and
-11 lookups, before 92 and 21; an insertion sort of nine the same as before, which stays in memory.
+Counted in the simulator, clocks for 16 threads as the larger of instructions and 16 x lookups: a table of six colours 334, without this 544; three by three neighbours 61 instructions and
+11 lookups, without it 92 and 21; an insertion sort of nine is the same with and without, and stays in memory.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -9095,7 +9095,7 @@ Counted in the simulator, clocks for 16 threads as the larger of instructions an
  }
  
 +/* BroadcomV3D71: a small array of a function's own whose place only the thread knows
-+ * was in memory, where each number written or read is a lookup: 16 clocks for 16
++ * is in memory in Mesa, where each number written or read is a lookup: 16 clocks for 16
 + * threads, and a table of four numbers is written anew by each. In registers it is a
 + * choice, one comparison and a select for each component and all places but one, and
 + * among constants there is nothing to write. (Lookups run beside the calculations,
@@ -9251,7 +9251,7 @@ Counted in the simulator, clocks for 16 threads as the larger of instructions an
 
 38. Words of a buffer that only a branch of a loop needs are read in that branch (v3d_nir_words_into_loops() in vir.c, of item 32): in the closest block that all their
     uses in the loop share, not in the loop's first one. Each group of such words takes four instructions until the first is there. In a convolution that works something out
-    from such words in every 16th round alone, 40 instructions in each of the others went.
+    from such words in every 16th round alone, this spares 40 instructions in each of the others.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -9297,8 +9297,8 @@ Counted in the simulator, clocks for 16 threads as the larger of instructions an
                                          near = &again->def;
                                          /* (known already, and new values are taken for others) */
 
-39. Out again: v3d_nir_join_words() and nir_shader.words_wrap, which read words with vectors that were to go on at the start of their 16 bytes. No V3D does that: 7.1.10 reads
-    and writes on, seen in 208 buffers on 24 December 2026 and with tools/vectors.m on the 25th. nir_shader.words_joined says, until item 40, that a vector is whole only because of
+39. Takes out what item 31 adds: v3d_nir_join_words() and nir_shader.words_wrap, which read words with vectors that would go on at the start of their 16 bytes. No V3D does that:
+    7.1.10 reads and writes on (tools/vectors.m). nir_shader.words_joined, which item 40 takes out, says that a vector is whole only because of
     reads_on or writes_on (item 36), and compiler/pipeline.c then makes a program that needs too many registers once more with vectors cut.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
@@ -9651,8 +9651,8 @@ Counted in the simulator, clocks for 16 threads as the larger of instructions an
     ns->writes_on = s->writes_on;
 
 40. Vectors that read on (item 36) only where they save a lookup. Words of a uniform buffer at a place that is the same in all lanes come one by one with ldunifa, for next
-    to nothing: joined to a vector they were real lookups, and 147 of 904 programs grew. mem_vectorize_callback() now asks plainly_in_all_lanes(), and
-    v3d_size_align_cb() leaves uniform buffers to it. nir_shader.words_joined is out again: a program that was made once more with vectors cut was not better in one of 253.
+    to nothing: joined to a vector they would be real lookups, and one program in six grows. So mem_vectorize_callback() asks plainly_in_all_lanes(), and
+    v3d_size_align_cb() leaves uniform buffers to it. nir_shader.words_joined goes: a program that is made once more with vectors cut is no better by it.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -9746,9 +9746,9 @@ Counted in the simulator, clocks for 16 threads as the larger of instructions an
     bool first_order;
 
 41. A loop counts on from its next round (v3d_nir_count_from_next() in vir.c). A loop with several rounds in one goes on with `next = k + 4` and asks with `k + 5` whether there
-is a round after that. Behind `next` that kept `k` alive in a register of its own, so each pass ended in a copy from one to the other and needed two jumps, four instructions in
+is a round after that. Behind `next` that keeps `k` alive in a register of its own, so each pass ends in a copy from one to the other and needs two jumps, four instructions in
 all. As `next + 1` both share a register and there is one jump. The sum over all bodies in reach of a thread: 18 instructions a round to 17; a filter with 16 taps: 5.75 to 5.25.
-Of 4,216 kernels 49 get shorter and one longer.
+One kernel in 86 gets shorter, and one in 4,000 longer.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -9853,9 +9853,9 @@ Of 4,216 kernels 49 get shorter and one longer.
           * lanes that are on write that. Without it a lane that has left the
 
 42. A loop that reads a uniform buffer in each round, at a place that is the same in all lanes. (a) Four rounds of it become one as with lookups (nir_opt_loop_unroll.c, of items 25
-and 27): until now only loops with lookups were put together. (b) The words of all four come in one stream: a place that is not constant is seen as what it is counted from and so
-many bytes (ntq_emit_load_unifa() in nir_to_vir.c), where Mesa wrote the address anew for each vector. The sum over all bodies in reach of a thread, bodies in a constant buffer:
-23 instructions a round before, 14.5 with (a), 13.5 with both.
+and 27), and not only loops with lookups. (b) The words of all four come in one stream: a place that is not constant is seen as what it is counted from and so
+many bytes (ntq_emit_load_unifa() in nir_to_vir.c), where Mesa writes the address anew for each vector. The sum over all bodies in reach of a thread, bodies in a constant buffer:
+23 instructions a round without this, 14.5 with (a), 13.5 with both.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -9952,9 +9952,9 @@ many bytes (ntq_emit_load_unifa() in nir_to_vir.c), where Mesa wrote the address
           case nir_intrinsic_ddy:
 
 43. A loop whose lanes have counts of their own (from max(y - r, 0) to min(y + r, height - 1), say) does four rounds at once too (groups_first() of nir_opt_loop_unroll.c, items 25,
-27 and 42), while all lanes have that many left: a vote (nir_shader.lanes_vote, only where the pipeline allows it: kernels). So no lane does or waits for a round more than before.
-vote_all keeps no kernel from sharing its 16 lanes with other workgroups any more: nothing else here makes it. A blur over such a range, radius 10: 212 instructions and 27.4 cache lines
-for 16 threads before, 163 and 22.1 now; radius 3: 56 before, 62 now.
+27 and 42), while all lanes have that many left: a vote (nir_shader.lanes_vote, only where the pipeline allows it: kernels). So no lane does or waits for a round more than without this.
+vote_all does not keep a kernel from sharing its 16 lanes with other workgroups: nothing else here makes it. A blur over such a range, radius 10: 212 instructions and 27.4 cache lines
+for 16 threads without this, 163 and 22.1 with it; radius 3: 56 without, 62 with it.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -10281,8 +10281,8 @@ of 16 bytes only where item 36's reads_on says so. A five-point stencil, 16 thre
           * bounds stores will be dropped and we can safely vectorize any
 
 
-46. Words that all lanes share come in a stream (item 44) only where their loop has as many other lookups (other_lookups() in vir.c): measured on a V3D 7.1.7, a filter took 0.58 of
-the time, but loops that read nothing else took 1.07 to 1.33 of it.
+46. Words that all lanes share come in a stream (item 44) only where their loop has as many other lookups (other_lookups() in vir.c): measured on a V3D 7.1.7, a filter takes 0.58 of
+the time, but loops that read nothing else take 1.07 to 1.33 of it.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -10418,9 +10418,9 @@ the time, but loops that read nothing else took 1.07 to 1.33 of it.
   * where nothing that the kernel does before may have changed a buffer, whichever:
   * two of them may be the same memory. What other threads change without being
 - * waited for is anybody's anyhow. Nothing moves the reads after this; the QPUs'
-+ * waited for is anybody's anyhow. And only beside other lookups: a V3D 7.1.7 took
++ * waited for is anybody's anyhow. And only beside other lookups: a V3D 7.1.7 takes
 + * 0.58 of the time for a filter with its weights in a stream, but 1.07 to 1.33
-+ * where words in the stream were all that a loop read (tools/streams.m). Nothing moves the reads after this; the QPUs'
++ * where words in the stream are all that a loop reads (tools/streams.m). Nothing moves the reads after this; the QPUs'
   * scheduler keeps them before the data of stores (process_waddr_deps()).
   */
  static bool
@@ -10436,7 +10436,7 @@ the time, but loops that read nothing else took 1.07 to 1.33 of it.
 
 47. A block's instructions are put in order several times (best_of_block() in qpu_schedule.c, nir_shader.schedules), each time but the first with other choices between those
 that are about as urgent, and the shortest order stays: the same instructions, more of them side by side and fewer empty ones. The choices come from the number of the try, so
-that a program is always the same. A block of more than 1,500 instructions gets four tries at most. Of 4,216 kernels 3,112 became shorter and none longer.
+that a program is always the same. A block of more than 1,500 instructions gets four tries at most. Three kernels in four are shorter by it and none longer.
 
 --- a/src/broadcom/compiler/qpu_schedule.c
 +++ b/src/broadcom/compiler/qpu_schedule.c
@@ -10591,9 +10591,9 @@ that a program is always the same. A block of more than 1,500 instructions gets 
 
 48. Rounds of a loop that need more registers than there are when all of them are written out one after the other go together in groups of four or two instead (nir_shader.not_whole,
 in nir_opt_loop_unroll.c; compiler/pipeline.c asks for it), in kernels with up to 200 instructions in a round. A count that is no multiple of the group has its last rounds behind
-the loop (unroll_in_whole_groups()): with the loop's end in the middle of a group no word before it came together with one after it. And v3d_compile() says what 16 threads are likely
+the loop (unroll_in_whole_groups()): with the loop's end in the middle of a group no word before it comes together with one after it. And v3d_compile() says what 16 threads are likely
 to take (likely_clocks() in vir.c): each block's instructions and lookups times how often it runs (nir_note_trips(), qblock.weight), so that what is put aside before a loop counts less
-than what is saved in it. A product of matrices with blocks in the threadgroup's memory took 389 lookups for 16 threads, one word each, and takes 101.
+than what is saved in it. A product of matrices with blocks in the threadgroup's memory takes 101 lookups for 16 threads, and 389 of one word each without this.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -11054,8 +11054,8 @@ than what is saved in it. A product of matrices with blocks in the threadgroup's
 +   }
 +}
 
-49. A truth value made of several comparisons that more than one instruction asks for is found out in the flags too (as in 14), and one word is made of it at the end, where each comparison
-was made a word before and the words put together. 4% fewer instructions in the 752 of 4,158 test kernels it changes; a division of 64-bit numbers 2,014 -> 1,364.
+49. A truth value made of several comparisons that more than one instruction asks for is found out in the flags too (as in 14), and one word is made of it at the end, where Mesa makes
+each comparison a word and puts the words together. 4% fewer instructions in the kernels it changes, about one in five; a division of 64-bit numbers 2,014 -> 1,364.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -11144,7 +11144,7 @@ was made a word before and the words put together. 4% fewer instructions in the 
 
 50. Words that all lanes share come in the stream of uniforms or from a lookup, whichever is quicker in the loop around them (worth_streams() in vir.c; v3d_nir_read_streams()): to begin a
 stream lets the QPU stand for some 6 clocks, a lookup takes the TMU for 13 and arithmetic goes on meanwhile. So a uniform buffer is looked up where a loop reads little else, which the stream
-made 7 to 40% slower on a V3D 7.1.10 and a 7.1.7, and a storage buffer comes in the stream only where lookups hold the loop up (0.58 and 0.76 of the time for a filter).
+makes 7 to 40% slower on a V3D 7.1.10 and a 7.1.7, and a storage buffer comes in the stream only where lookups hold the loop up (0.58 and 0.76 of the time for a filter).
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -11395,20 +11395,20 @@ made 7 to 40% slower on a V3D 7.1.10 and a 7.1.7, and a storage buffer comes in 
   * are emptied before each job, but do not see what the job itself stores. So only
   * where nothing that the kernel does before may have changed a buffer, whichever:
   * two of them may be the same memory. What other threads change without being
-- * waited for is anybody's anyhow. And only beside other lookups: a V3D 7.1.7 took
+- * waited for is anybody's anyhow. And only beside other lookups: a V3D 7.1.7 takes
 - * 0.58 of the time for a filter with its weights in a stream, but 1.07 to 1.33
-- * where words in the stream were all that a loop read (tools/streams.m). Nothing moves the reads after this; the QPUs'
+- * where words in the stream are all that a loop reads (tools/streams.m). Nothing moves the reads after this; the QPUs'
 + * waited for is anybody's anyhow. And only where it is worth it (worth_streams()):
-+ * a V3D 7.1.7 took 0.58 of the time for a filter with its weights in a stream and
-+ * a 7.1.10 0.76, but 1.07 to 1.40 where words in the stream were all that a loop
-+ * read. There uniform buffers are looked up as well. Nothing moves the reads after this; the QPUs'
++ * a V3D 7.1.7 takes 0.58 of the time for a filter with its weights in a stream and
++ * a 7.1.10 0.76, but 1.07 to 1.40 where words in the stream are all that a loop
++ * reads. There uniform buffers are looked up as well. Nothing moves the reads after this; the QPUs'
   * scheduler keeps them before the data of stores (process_waddr_deps()).
   */
  static bool
 
-51. `if (...) sum += x;` in a loop is one instruction for each sum: the copy of the old sum, the change under a condition and the copy back became one temp (vir_opt_copies()), and the
-addition writes there itself, under the condition (vir_opt_choices() of 22, which kernels get too now, and which takes numbers that are written more than once). It was four. Of 4,158
-test kernels 1,549 are shorter and 189 longer, by 2.4 % less in all of these.
+51. `if (...) sum += x;` in a loop is one instruction for each sum: the copy of the old sum, the change under a condition and the copy back become one temp (vir_opt_copies()), and the
+addition writes there itself, under the condition (vir_opt_choices() of 22, which kernels get too with this, and which takes numbers that are written more than once). In Mesa it is four. More
+than a third of the kernels are shorter and one in 22 longer, by 2.4 % less in all of these.
 
 --- a/src/broadcom/compiler/v3d_compiler.h
 +++ b/src/broadcom/compiler/v3d_compiler.h
@@ -11650,8 +11650,8 @@ convolutions: one puts 2,048 bytes aside for each lane's threads and not 3,392, 
  }
  
 +/* BroadcomV3D71: what is worked out before a loop and used in it alone takes a register
-+ * for all of it. Compilers move all they can out of loops: a product of matrices had 24
-+ * places in memory there, a row's start and so many bytes each, beside 32 sums, and had
++ * for all of it. Compilers move all they can out of loops: a product of matrices has 24
++ * places in memory there, a row's start and so many bytes each, beside 32 sums, and has
 + * other values put aside for them. Where registers are what is missing, such a value is
 + * worked out again where it is used, if that takes a few instructions and begins with
 + * values that several of them begin with, or that the loop needs itself.
@@ -12033,11 +12033,11 @@ the numbers of vectors, v[k / 4][k & 3], reads each vector once and chooses noth
                      s->options->max_unroll_iterations > 0) {
 
 
-54. What a counter is at most follows from how often its loop goes round, and nir_unsigned_upper_bound() did not ask that (nir_counters_at_most()): of a k below 36, k & 0x3fffffff is k,
+54. What a counter is at most follows from how often its loop goes round, and nir_unsigned_upper_bound() does not ask that in Mesa (nir_counters_at_most()): of a k below 36, k & 0x3fffffff is k,
 k < 40 holds, and k / 9 does not need the way for all of 32 bits. nir_opt_uub() runs once the other passes have nothing left to do, and knows two things more: a sum that cannot be carried
 over, and max(a, b) < limit where a is always below it (opt_uub_carry(), opt_uub_cmp_max()). A condition is asked again in front of the choice that needs it as long as nothing has been
 written to its register up to there, not in the whole block (is_written_by_now()), and a counter that conditions before it are still waiting for counts at the end of the round
-(v3d_nir_count_last()). Of 4,158 kernels 1,222 are shorter by the clocks counted, tables of functions up to 60 %, and 24 longer, nearly all of them by 1 %.
+(v3d_nir_count_last()). About three kernels in ten are shorter by the clocks counted, tables of functions up to 60 %, and one in 170 longer, nearly all of them by 1 %.
 
 --- a/src/broadcom/compiler/nir_to_vir.c
 +++ b/src/broadcom/compiler/nir_to_vir.c
@@ -12435,7 +12435,7 @@ written to its register up to there, not in the whole block (is_written_by_now()
        nir_shader_alu_pass(shader, opt_uub, nir_metadata_control_flow, &state);
  
 
-55. Where a threadgroup's rows are whole SIMD groups, the 16 lanes of one have the row in common, and the layer, and what is made of them (nir_divergence_analysis()): Mesa took every
+55. Where a threadgroup's rows are whole SIMD groups, the 16 lanes of one have the row in common, and the layer, and what is made of them (nir_divergence_analysis()): Mesa takes every
 place of a thread for another one in each lane. A number that is a multiple of 16 for all of them and 0 to 15 for each has something in common after >> 4 or more, after & ~15, and in a
 comparison with a multiple of 16 that all have. So their branches are common ones, their loops too, and lookups can be shared. nir_shader.rows_differ takes it away.
 
@@ -12670,8 +12670,8 @@ limits that a kernel puts on its places for a picture's edge are gone where none
      * unbounded. On some hardware max_workgroup_count[1] and
 
 
-57. A repair of item 52: where places of several loops, one in the other, are worked out again, the later ones may begin with values that were made for the earlier ones. Those were not
-there when the counters were laid out, and were counted beyond their end.
+57. Belongs to item 52: where places of several loops, one in the other, are worked out again, the later ones may begin with values that are made for the earlier ones. Those are not
+there when the counters are laid out, and without this they are counted beyond their end.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -12712,7 +12712,7 @@ there when the counters were laid out, and were counted beyond their end.
                          if (loops[i] == p.loop)
 
 58. Four rounds at once (item 43) only where so many can come: from max(x - 1, 0) to min(x + 1, width - 1) there are three at most, whatever x is (never_does()). A blur of 3 x 3 over
-such a range, with its radius known: 274 instructions for 16 threads before item 43, 320 with it, and 274 again.
+such a range, with its radius known: 274 instructions for 16 threads without item 43, 320 with it alone, and 274 with both.
 
 --- a/src/compiler/nir/nir_opt_loop_unroll.c
 +++ b/src/compiler/nir/nir_opt_loop_unroll.c
@@ -12810,8 +12810,8 @@ such a range, with its radius known: 274 instructions for 16 threads before item
     nir_def *mark = nir_mov(&b, count.basis);
 
 
-59. A repair of v3d_nir_use_late(): what it moves gets the index of what it is moved to, so that several have the same one, and which of a value's users is the first was then a
-matter of chance. A value could come to stand behind its first use. No kernel tried had that; the checks of a debug build say it.
+59. Belongs to v3d_nir_use_late() (item 32): what it moves gets the index of what it is moved to, so that several have the same one, and which of a value's users is the first is then a
+matter of chance. Without this a value can come to stand behind its first use. No kernel is known that has it; the checks of a debug build say it.
 
 --- a/src/broadcom/compiler/vir.c
 +++ b/src/broadcom/compiler/vir.c
@@ -12884,8 +12884,8 @@ x >> 5 << 5, and the lookups of the inner loop come into another order by that, 
     ns->most_in_group = s->most_in_group;
 
 
-61. A loop's counter is at most what it is after as many steps as the loop goes round (nir_counters_at_most(), item 54): it was taken for one step more, so that a table with a column for
-each round looked too small for its own counter, and stayed as it was.
+61. A loop's counter is at most what it is after as many steps as the loop goes round (nir_counters_at_most(), item 54), and not one step more: with that a table with a column for
+each round would look too small for its own counter, and stay as it is.
 
 --- a/src/compiler/nir/nir_opt_uub.c
 +++ b/src/compiler/nir/nir_opt_uub.c
@@ -12905,8 +12905,8 @@ each round looked too small for its own counter, and stayed as it was.
 
 
 62. Two ifs with one condition that follow one another become one also where something is calculated between them that can be calculated before the first: numbers alone. Four rounds of a
-loop written out one after the other leave the round's number and one between them, so that the lookups of each round waited for those of the one before, and four words of a row
-took four lookups. nir_shader.ifs_as_written: not so, to compare.
+loop written out one after the other leave the round's number and one between them, so that without this the lookups of each round wait for those of the one before, and four words of a row
+take four lookups. nir_shader.ifs_as_written: not so, to compare.
 
 --- a/src/compiler/nir/nir.h
 +++ b/src/compiler/nir/nir.h
@@ -12977,9 +12977,9 @@ took four lookups. nir_shader.ifs_as_written: not so, to compare.
           return false;
 
 
-63. search_phi_bcsel() noted which numbers it had seen by nir_def alone. The parts of a vector are numbers of their own: where they change places in a loop (v = v.yx),
-the way from v.x comes to v.y, which counted as seen, so that the bound was that of v.x's first value alone. Divisions, masks and signs were taken out by that bound, and the
-results were wrong without a word. tools/columns.metal, swap_*.
+63. search_phi_bcsel() notes in Mesa which numbers it has seen by nir_def alone. The parts of a vector are numbers of their own: where they change places in a loop (v = v.yx),
+the way from v.x comes to v.y, which counts as seen, so that the bound is that of v.x's first value alone. Divisions, masks and signs are taken out by that bound, and the
+results are wrong without a word. tools/columns.metal, swap_*.
 
 --- a/src/compiler/nir/nir_range_analysis.c
 +++ b/src/compiler/nir/nir_range_analysis.c
@@ -13000,9 +13000,9 @@ results were wrong without a word. tools/columns.metal, swap_*.
        nir_phi_instr *phi = nir_def_as_phi(scalar.def);
 
 
-64. nir_trivialize_registers() did not see that a store which copies one register to another reads the first one: it puts a mov in front of such a store and then looks at the
-store's source, which is the mov. A value for the first register that is calculated before that, and stored after it, was then written straight to the register, and the copy got
-the new value: a loop's v = vec3(v.y % 24, v.x, v.x * 2) took v.x from the next round. tools/columns.metal, right_swap_taken_over.
+64. nir_trivialize_registers() does not see in Mesa that a store which copies one register to another reads the first one: it puts a mov in front of such a store and then looks at the
+store's source, which is the mov. A value for the first register that is calculated before that, and stored after it, is then written straight to the register, and the copy gets
+the new value: a loop's v = vec3(v.y % 24, v.x, v.x * 2) takes v.x from the next round. tools/columns.metal, right_swap_taken_over.
 
 --- a/src/compiler/nir/nir_trivialize_registers.c
 +++ b/src/compiler/nir/nir_trivialize_registers.c
@@ -13020,8 +13020,8 @@ the new value: a loop's v = vec3(v.y % 24, v.x, v.x * 2) took v.x from the next 
                 /* This store might be trivial. Record it. */
 
 
-65. The search for the terms of an address went into both sides of each sum, with a limit for terms that it found and none for its way: x = x + (x << 3), said thirty times, took twice as long
-with each, minutes in all. Now a key gets 64 sums; what is left then is one term, which is right, only less is known of it. tools/columns.metal, long_chain
+65. The search for the terms of an address goes into both sides of each sum in Mesa, with a limit for terms that it finds and none for its way: x = x + (x << 3), said thirty times, takes twice as long
+with each, minutes in all. Here a key gets 64 sums; what is left then is one term, which is right, only less is known of it. tools/columns.metal, long_chain
 
 --- a/src/compiler/nir/nir_opt_load_store_vectorize.c
 +++ b/src/compiler/nir/nir_opt_load_store_vectorize.c

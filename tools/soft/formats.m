@@ -340,7 +340,7 @@ static BOOL isHalves(const struct Format *f)
 static const double kHalfDigit = 255 / 4096.;
 
 /// How far a function may read a sample apart from another GPU's, of 255: a step of the channel. Of a format with sRGB's curve that is the way along the curve to the next of 256 numbers there: 0.08
-/// at the lower end and 2.3 at the upper. Of formats of 8 bits and more, without a curve, it is as it always was here, 256 / 255
+/// at the lower end and 2.3 at the upper. Of formats of 8 bits and more, without a curve, it is 256 / 255
 static NSData *stepsOf(const struct Format *f, NSData *read)
 {
     const int *of = channelsOf(f);
@@ -526,7 +526,7 @@ static void readings(NSUInteger format, NSUInteger across, NSUInteger down, NSUI
         id<MTLBuffer> out = [gDevice newBufferWithLength:kWide * kHigh * 16 options:MTLResourceStorageModeShared];
         NSError *error = t == nil ? missing(@"no texture") : dispatch(mixed ? @"k_between" : @"k_gather", @[t], @[out]);
         NSMutableData *besides = [(mixed ? filterMayBeOff(t) : nil) mutableCopy] ?: [NSMutableData data];
-        if (!gReal && format >= 130 && format < 136) { // BC1 to BC3: 0.013 is what a V3D had other than an Apple GPU, and tools/functions.py allows 0.015
+        if (!gReal && format >= 130 && format < 136) { // BC1 to BC3: 0.013 is what a V3D has other than an Apple GPU, and tools/functions.py allows 0.015
             besides.length = kWide * kHigh * 4 * sizeof(double);
             for (NSUInteger i = 0; i < kWide * kHigh * 4; i++) {
                 ((double *)besides.mutableBytes)[i] += 0.015;

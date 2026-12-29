@@ -3,14 +3,14 @@
 # nets:<part>, meshes:<case> (tools/meshes.m), tiles:<case> (tools/tiles.m), borders:<case> (tools/borders.m), fours:<case> (tools/fours.m), or here (visit-linux.py makes it on the Pi)
 
 # ---- a texture's words from a register
-plain-kernel own 1 what the next three are measured by: the same work with the words as the driver writes them now. If this is not right either, the difference is no matter of the words
+plain-kernel own 1 what the next three are measured by: the same work with the words as the driver writes them. If this is not right either, the difference is no matter of the words
 plain-fragment own 1 the same for word-fragment
 plain-vertex own 1 the same for word-vertex
 word-kernel tmuc 1 whether a kernel can choose a texture by a register. If only this one of the three is right, kernels may do it and drawings not
 word-fragment tmuc 1 the same for a fragment function. The words may be split by a thread switch there
 word-vertex tmuc 1 the same for a vertex function, in the sorting half too
 
-# ---- pictures that no job has asked a V3D for yet
+# ---- pictures with wide targets, from the bottom up, into the middle of another, and points
 wide-1 own 1 whether one target of 128 bits a pixel holds and loads all its bits (tiles of 64 x 32)
 wide-2 own 1 the same with two (tiles of 32 x 32)
 wide-4 own 1 the same with four (tiles of 32 x 16)
@@ -142,7 +142,7 @@ tiles-large tiles:lit-large 3 the time of a deferred pass of 1000 x 600 in the t
 four-tiles fours:tiles 1 the software V3D's rules for four samples, by a pass with depth and stencil in tiles of five sizes: this one has to be right for the others to say anything
 four-each fours:each 1 a program that runs once for each sample, and where its numbers are taken
 four-centroid fours:centroid 1 which place the chip takes for [[centroid_perspective]], by the samples that are covered
-four-lines fours:lines4 1 lines of four samples: whether they are rectangles with square ends. Mesa only names the rule, no V3D has shown one that was compared
+four-lines fours:lines4 1 lines of four samples: whether they are rectangles with square ends. Mesa only names the rule, and what a V3D does is not known
 four-beyond fours:wide4100 1 whether the chip draws, stores and resolves four samples just beyond 4096 pixels
 four-wide fours:wide7680 1 the same up to 7680 pixels across, with a depth and a stencil that a second pass loads again. If it is right, V3DWIDEFOUR can be on by itself
 four-high fours:high7680 1 the same up to 7680 pixels down

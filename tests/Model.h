@@ -66,7 +66,7 @@ struct Model {
     bool interruptsInReset = false;    // interrupts come while a reset is under way
     uint32_t rest = 0;                 // V3DGPU::Configuration::rest
     uint32_t standsAtReset = 0;        // what the last reset met: the interrupts' status of both blocks, and what was not masked
-    unsigned latchesAtReset = 0;       // from this reset on the top bit of the power controller's word stands, as it did when an interrupt line stayed up
+    unsigned latchesAtReset = 0;       // from this reset on the top bit of the power controller's word stands, as it does when an interrupt line stays up
     bool smsLatched = false;
     bool strayInterrupts = false;      // the test calls the handlers at any time from another thread; all its jobs end
     /// Bits of the core's interrupt status that this driver has no name for: every reset leaves them standing, and nothing masked
@@ -193,7 +193,7 @@ private:
     unsigned _wordsWork = 0, _translationsWork = 0; // so many reads yet show each of the two at work
     std::function<void()> _job;                  // started, and not run yet
     bool _serving = false, _powerFails = false, _starts = false;
-    bool _lost = false; // the SoC's power manager pulled the reset line of the GPU while it was powered: it never comes back, as a V3D 7.1.10 did not
+    bool _lost = false; // the SoC's power manager pulled the reset line of the GPU while it was powered: it never comes back, as a V3D 7.1.10 does not
     std::atomic<bool> _asked = false;
     std::atomic<bool> _endWaits = false;                     // the binner's, for the hub's handler
     bool _hubWaits = false;                      // its handler has still to come

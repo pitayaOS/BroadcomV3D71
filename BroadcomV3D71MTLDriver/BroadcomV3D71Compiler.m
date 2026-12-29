@@ -228,7 +228,7 @@ static BOOL load(BroadcomV3D71Device *device)
 }
 
 /// Whether it is known which compiler is in the bundle, which names its programs. That is enough where they are all kept: to load it takes three
-/// quarters of what a process does for its first pipeline then. (Not by a digest of the file: on a Pi that came out different in each
+/// quarters of what a process does for its first pipeline then. (Not by a digest of the file: on a Pi that comes out different in each
 /// program, and never as the file's, so that it is no way to name programs.)
 static BOOL knowsCompiler(BroadcomV3D71Device *device)
 {
@@ -431,7 +431,7 @@ NSString *BroadcomV3D71MeshSays(BroadcomV3D71Device *device, id<MTLFunction> fun
 // as bytes under a name that is a digest of all they were made from: in the program's memory, since Metal's users make the same
 // pipeline again and again, and with V3DCACHE=<folder> in the environment in a file there, which a later program finds, and
 // which may come from another computer. Every pipeline's programs are read from such bytes, compiled just now or not: one way,
-// which checks what it reads. A file has a digest before them (readFile()): these checks alone took a file with a wrong bit for good.
+// which checks what it reads. A file has a digest before them (readFile()): these checks alone would take a file with a wrong bit for good.
 
 struct Kept {
     uint32_t magic, version, bytes, pipelineBytes;
@@ -1641,7 +1641,7 @@ static const struct v3dc_pipeline *compile(BroadcomV3D71Device *device, id<MTLFu
         }
         return ready;
     }
-    // For tools: what a name is made from, since a Pi's first program after a start has compiled what its second compiled again
+    // For tools: what a name is made from, to see why a program compiles again what one before it has compiled
     if (file != nil) {
         uint8_t v[CC_SHA256_DIGEST_LENGTH], f[CC_SHA256_DIGEST_LENGTH];
         CC_SHA256(vertexBitcode.bytes, (CC_LONG)vertexBitcode.length, v);

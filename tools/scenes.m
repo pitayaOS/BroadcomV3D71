@@ -1513,7 +1513,7 @@ static void moreScenes(void)
             struct Vertex v[7 * 3];
             for (int k = 0; k < 7; k++) { // six near triangles here and there, then a large one behind them that leaves out a corner
                 // Corners in whole 64ths of a pixel, chosen so that no edge comes nearer to a pixel's centre than half of one: where an
-                // edge goes through the centre, each GPU may decide for itself, and with other corners the V3D and this Mac's did.
+                // edge goes through the centre, each GPU may decide for itself, and with other corners a V3D and this Mac's do.
                 const int x = (26 + 69 * k) * 64 + 9, y = (k % 2 == 0 ? 460 : 230) * 64 + 3;
                 const int near[3][2] = {{x, y}, {x + 77 * 64 + 13, y - 25 * 64 - 5}, {x + 26 * 64 + 5, y - 153 * 64 - 13}};
                 const float large[3][2] = {{-1, -1}, {2.5f, -1}, {-1, 2.5f - 1.0f / 512}};
@@ -6485,7 +6485,7 @@ static void otherSamplerScenes(void)
     id<MTLBuffer> q = vertices(corners, 8 * 8 * 6);
     for (size_t k = 0; k < sizeof(scenes) / sizeof(scenes[0]); k++) {
         if (scenes[k].filter == kCubic && getenv("V3DPRIVATE") == NULL) {
-            continue; // a private setting, and one like it hung an M4: tools/functions.py, private()
+            continue; // a private setting, and one like it hangs an M4: tools/functions.py, private()
         }
         MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
         sd.minFilter = sd.magFilter = (MTLSamplerMinMagFilter)scenes[k].filter;

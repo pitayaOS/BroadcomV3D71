@@ -328,7 +328,7 @@ static void writeRings(const struct Shape *shape, bool turned, float *points, ui
     }
     for (uint32_t r = 1; 2 * r < pieces; r++) {
         // a ring's side stands two thirds as far from the border as a piece is long. Side 0 is told by its v, the others by their u, and
-        // the third number of each follows from the two: so the roundings fall as they were seen to
+        // the third number of each follows from the two: so the roundings fall as on an Apple M4 Max
         const uint32_t side = pieces - 2 * r, off = (along[r] * 43690 + kOne / 2) / kOne, less = (off + 1) / 2, next = first + 3 * side;
         for (uint32_t i = r; i < r + side; i++) {
             points = putPoint(points, off, kOne - along[i] - less);

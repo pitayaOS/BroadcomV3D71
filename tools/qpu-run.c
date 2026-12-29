@@ -30,12 +30,12 @@
  *
  * Of the texture unit there is what a program asks of it with a level given, or in a fragment program by the slopes in the square of four: the nearest pixel, of formats of 32-bit
  * floats and whole numbers, of RGBA8 (with a sign, too), RGBA16F and R16 (D16), wherever the sampler says that a place outside is, of 2, 3 dimensions, layers and cubes. It mixes no
- * pixels: of 32-bit floats the unit gives the nearest one too, whatever the sampler says (seen on V3D 7.1.10); of the other four, which it would
+ * pixels: of 32-bit floats the unit gives the nearest one too, whatever the sampler says (a V3D 7.1.10 does); of the other four, which it would
  * mix, that ends the job. Where a level's pixels are in memory is worked out by the driver's own BroadcomV3D71Tiling.m.
  * A kernel's pixels go into images of these formats too, of 2 dimensions and their layers.
  * QPURUN_EDGE=1: a picture is covered only where x >= y; the rest is left as it was. The pixels of a square of four that the edge goes through all run.
- * QPURUN_HELPERS=1: a lookup for whole squares is made for a pixel beside the edge too where it alone asks for it; without this it is not, as nobody has
- * seen yet which of the two a V3D does.
+ * QPURUN_HELPERS=1: a lookup for whole squares is made for a pixel beside the edge too where it alone asks for it; without this it is not, as it is not
+ * known which of the two a V3D does.
  * QPURUN_NAN=1: a line "NAN <x> <y>" whenever a pixel makes a float that is no number: what comes of that may differ from one program to another that is as right.
  * With SOFTGPU defined this file is a part of tools/soft/softgpu.c, which has the memory, the texture unit, the tile and
  * what comes in from the vertices.
@@ -285,8 +285,8 @@ static bool add_op(const struct batch *t, enum v3d_qpu_add_op op, uint32_t a, ui
 	case V3D_QPU_A_FYCD: if (!t->paints) return false; F((float)t->py[l] + (t->own == 0 ? 0.5f : (float)s_places[t->own - 1][1] / 64));
 	case V3D_QPU_A_MSF: I(t->on[l] && !t->gone[l] ? 0xf & ~t->bare[l] : 0);
 	case V3D_QPU_A_SAMPID: if (t->own == 0 && t->many) return false; I(t->own == 0 ? 0 : t->own - 1); /* (in a pass of one sample there is only the first) */
-	/* how many samples an alpha covers: seen on a V3D 7.1.10 for 0, 0.25, 0.48, 0.73 and 1, which are none to four of them (the scenes cover4 and onecover4 of tools/scenes.m). Which ones nobody
-	 * has seen, nor where between those numbers one more is taken: here the first ones, and at the half */
+	/* how many samples an alpha covers: known of a V3D 7.1.10 for 0, 0.25, 0.48, 0.73 and 1, which are none to four of them (the scenes cover4 and onecover4 of tools/scenes.m). Which ones is not
+	 * known, nor where between those numbers one more is taken: here the first ones, and at the half */
 	case V3D_QPU_A_FTOC: if (!t->many) return false; I((1u << (int)floorf((x > 0 ? fminf(x, 1) : 0) * 4 + 0.5f)) - 1);
 	case V3D_QPU_A_BARRIERID: I(0);
 	case V3D_QPU_A_REVF: if (t->facing == 0) return false; I(t->facing == 2);
@@ -351,8 +351,8 @@ static void misplaced(struct batch *t, uint32_t address, uint32_t bytes)
 	printf("%s: at %x a lookup of %u bytes at %x, which is no multiple of that\n", s_job, t->ip - 8, bytes, address);
 }
 
-/* Word w of a vector. One that goes beyond 16 bytes reads on: Mesa's comment says that it goes on at their start, but a V3D 7.1.10 read 26 kernels
- * of tools/functions.py so, each number of 208 buffers. Stores are taken to be the same, which is not measured. */
+/* Word w of a vector. One that goes beyond 16 bytes reads on: Mesa's comment says that it goes on at their start, but a V3D 7.1.10 reads on,
+ * as kernels of tools/functions.py show, and writes on (tools/vectors.m). */
 static uint32_t part_of(uint32_t address, unsigned w) { return address + 4 * w; }
 static unsigned long s_lookups, s_words; /* of memory; and the words that these bring or take, for one thread */
 /* The lines of 64 bytes that the 16 lanes of a lookup touch: neighbours that read neighbours cost a V3D 14 clocks for all 16, lanes that each touch another line
@@ -471,8 +471,8 @@ static const struct { uint8_t type, bytes, channels; } s_kinds[] = {
 	{ 4, 4, 4 }, { 5, 4, 4 }, { 10, 2, 1 }, { 18, 8, 4 }, { 23, 4, 1 }, { 29, 4, 1 }, { 30, 8, 2 }, { 31, 16, 4 }, { 108, 4, 1 }, { 109, 4, 1 }, { 110, 8, 2 }, { 111, 8, 2 }, { 112, 16, 4 }, { 113, 16, 4 } };
 
 /* The level that the slopes ask for, from the places of a lane's square: of a level 0 of these sizes, the most pixels along
- * one axis that one pixel across or one down goes, and not the length of a slanting way: so a V3D 7.1.10 had it (tools/visit, SceneKit's pictures). (On a cube all by the
- * face of the square's first; not seen there.) */
+ * one axis that one pixel across or one down goes, and not the length of a slanting way: so a V3D 7.1.10 has it (tools/visit, SceneKit's pictures). (On a cube all by the
+ * face of the square's first; of a V3D that is not known.) */
 static float level_of(const struct batch *t, int l, const float at[LANES][3], const int32_t size[3], int axes, bool cube)
 {
 	const int first = l & ~3; float p[3][3], longest = 0;
@@ -554,7 +554,7 @@ static bool put(struct batch *t, unsigned waddr, const uint32_t s[LANES], const 
 #ifdef SOFTGPU
 		picture_at(from, m, type);
 #endif
-		/* where the picture lies in one piece here too, the pixel goes right there: to copy all of it for each took a millisecond and more */
+		/* where the picture lies in one piece here too, the pixel goes right there: to copy all of it for each takes a millisecond and more */
 		if (whole == NULL || whole_from != from) { whole = in_one_piece(from, m->size); whole_from = from; }
 		if (whole != NULL) { move_one(m, bytes, x, y, (uint8_t *)raw, whole, true); continue; }
 		if (picture == NULL && ((picture = malloc(m->size)) == NULL || (was = malloc(m->size)) == NULL)) DIE("no memory");
@@ -568,7 +568,7 @@ static bool put(struct batch *t, unsigned waddr, const uint32_t s[LANES], const 
 }
 
 /* An atomic operation on a pixel of 32 bits for each lane, one lane after the other: as put() finds the pixel, and as lookup() changes a word. Every one brings the number that was there, which Mesa's
- * v3d_tex.c says a V3D always does. What it brings of a place outside nobody has seen: 0 here, as for a pixel that is read there */
+ * v3d_tex.c says a V3D always does. What it brings of a place outside is not known: 0 here, as for a pixel that is read there */
 static bool change_pixels(struct batch *t, const uint32_t s[LANES], const uint32_t un[LANES], const bool active[LANES])
 {
 	const uint32_t p0 = t->tmuc[0], p1 = t->tmuc[1], op = t->tmuc[2] >> 20 & 15, given = t->placed;
@@ -687,7 +687,7 @@ static bool sample(struct batch *t, unsigned waddr, const uint32_t s[LANES], con
 				const uint32_t most = layers / 6 - 1;
 				layer = (layer > most ? most : layer) * 6 + (uint32_t)(2 * axis + under);
 			} else for (int k = 0; k < (deep ? 3 : 2); k++) {
-				int32_t by = (int32_t)((offsets ? t->place[5][l] >> 4 * k : p2 >> (8 + 4 * k)) << 28) >> 28; /* (the third too: 4,096 shifts of 16 x 16 x 16 on a 7.1.10, commit bbbf57a) */
+				int32_t by = (int32_t)((offsets ? t->place[5][l] >> 4 * k : p2 >> (8 + 4 * k)) << 28) >> 28; /* (the third too, as a 7.1.10 does it for shifts of 16 x 16 x 16) */
 				i[k] = read ? (int32_t)(k == 0 ? s[l] : given >> (k - 1) & 1 ? t->place[k - 1][l] : 0) : (int32_t)floorf(p1 & 2 ? c[k] : c[k] * (float)sizes[k]);
 				i[k] = wrapped(i[k] + by, sizes[k], read ? 3 : field(sampler, 48 + 3 * (unsigned)k, 3));
 				border |= i[k] < 0;
@@ -782,7 +782,7 @@ static bool magic(struct batch *t, unsigned waddr, const uint32_t r[LANES], cons
 	case V3D_QPU_WADDR_TMUA: return lookup(t, r, un, active, wanted, 0xffffffff);
 	case V3D_QPU_WADDR_TMUAU: { const uint32_t config = word(t->up); t->up += 4; return lookup(t, r, un, active, wanted, config); }
 	case V3D_QPU_WADDR_UNIFA: { int first = 0; while (first < LANES - 1 && !active[first]) first++; undefined(t, un[first], first, "gives unifa an address"); misplaced(t, r[first], 4); t->unifa = r[first]; return true; }
-	/* a word that says of what the next sample is, not from the uniforms but from a register. Nobody has said which lane's counts: so all 16 have to
+	/* a word that says of what the next sample is, not from the uniforms but from a register. Which lane's counts is not known: so all 16 have to
 	 * have the same, those that are off too */
 	case V3D_QPU_WADDR_TMUC:
 		EACH if (r[l] != r[0]) DIE("tmuc gets %x from lane 0 and %x from lane %d", r[0], r[l], l);

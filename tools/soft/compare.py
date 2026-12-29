@@ -6,7 +6,7 @@
 
 A picture (.raw) is 128 x 128 pixels of four 32-bit floats. It is alike if no channel of a pixel is apart by more than NEAR (3 of 255, and of its own size if that is above 1), but for the edges of shapes, which every
 GPU counts by its own corners: those are pixels whose colour lies between the colours around that place in the other picture, for each of the two pictures, and at most MOST (1 of 100)
-of all. One to three pixels more may have a colour that is much like that of one beside them (a quarter apart at most) in this Mac's picture (a corner that one GPU draws and the other does not), if this Mac's own colour there is as well. (Without the first half of that a wrong minimum of a whole picture passed, which fills one column. Asked of our picture alone, a result of one pixel passed that was not
+of all. One to three pixels more may have a colour that is much like that of one beside them (a quarter apart at most) in this Mac's picture (a corner that one GPU draws and the other does not), if this Mac's own colour there is as well. (Without the first half of that a wrong minimum of a whole picture would pass, which fills one column. Asked of our picture alone, a result of one pixel would pass that is not
 there at all, as CIAreaAverage's: nothing lies between the pixel and what is around it.) A picture of one colour alone says little, so that is told.
 Numbers (.numbers) are as many floats, which have to be the same, but for the last two in 100,000.
 

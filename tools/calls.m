@@ -1475,7 +1475,7 @@ static void checkLargestPass(void)
 }
 
 /// What the GPU does nothing with is nil for a program, with the reason where there is one to give: formats of 24 bits of depth, the
-/// formats of extended range, and pipelines that draw into a format that no pass takes. macOS's frameworks (V3DLATE) have them, as before.
+/// formats of extended range, and pipelines that draw into a format that no pass takes. macOS's frameworks (V3DLATE) have them all the same.
 static void checkOfNoUse(void)
 {
     NSError *error = nil;
@@ -1518,7 +1518,7 @@ static void checkOfNoUse(void)
                 [wrong appendFormat:@" a pipeline with format %lu as its %s (%@)", (unsigned long)kinds[k].format, use == 0 ? "colour" : use == 1 ? "depth" : "stencil",
                                     error.localizedDescription ?: @"no error"];
             }
-            // a framework's draw in a pass that has not that attachment: it was drawn before there was a reason to give
+            // a framework's draw in a pass that has not that attachment is drawn all the same
             id<MTLCommandBuffer> done = state == nil ? nil : run(gOurs, ^(id<MTLCommandBuffer> buffer) {
                 MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
                 pass.colorAttachments[0].texture = picture(gOurs, MTLPixelFormatBGRA8Unorm, 16, 16);
@@ -1662,7 +1662,7 @@ static void checkRefusedKernels(void)
     id<MTLComputePipelineState> both = [gOurs newComputePipelineStateWithFunction:mixed error:&error];
     check(works != nil && both != nil, [NSString stringWithFormat:@"kernels that call a function that is linked, and that write a number and a picture, are not refused: %@",
                                                                   works != nil && both != nil ? @"right" : error.localizedDescription]);
-    // Mistakes that were met with silence
+    // Mistakes that may not be met with silence
     id<MTLBuffer> bytes = [gOurs newBufferWithLength:64 options:0];
     NSMutableString *silent = [NSMutableString string];
     for (int k = 0; k < 5; k++) {
@@ -2232,7 +2232,7 @@ static void checkOrderedFragments(void)
                                                         wrong.length != 0 ? wrong : @" none"]);
 }
 
-#pragma mark Calls that ended the program
+#pragma mark Calls that may end the program
 
 /// The call returns, whatever it does. `call` is by its name because this SDK's protocols may not have it.
 static BOOL returns(void (^call)(void), NSMutableArray<NSString *> *thrown)
@@ -2540,7 +2540,7 @@ static void checkAnswers(void)
           [NSString stringWithFormat:@"pictures of 1, 2 and 4 samples a pixel; of two at (%g, %g) and (%g, %g)", two[0].x, two[0].y, two[1].x, two[1].y]);
     const uint64_t patches = getenv("V3DTESSELLATION") == NULL || atoi(getenv("V3DTESSELLATION")) != 0;
     const uint64_t mixing = getenv("V3DFLOATMIXING") == NULL || atoi(getenv("V3DFLOATMIXING")) != 0;
-    const uint64_t border = getenv("V3DBORDER") != NULL && atoi(getenv("V3DBORDER")) != 0; // no V3D has shown one
+    const uint64_t border = getenv("V3DBORDER") != NULL && atoi(getenv("V3DBORDER")) != 0; // not known to be right on a V3D
     const uint64_t tiles = getenv("V3DASWINDOWSERVER") == NULL && getenv("V3DAPPLE4") != NULL && atoi(getenv("V3DAPPLE4")) != 0;
     const uint64_t meshes = getenv("V3DALLOW") == NULL || (atoi(getenv("V3DALLOW")) & 2) != 0; // V3DC_MESHES
     const uint64_t tables = getenv("V3DALLOW") == NULL || (atoi(getenv("V3DALLOW")) & 16) != 0; // V3DC_FUNCTION_TABLES
@@ -4450,7 +4450,7 @@ static void checkLargeDispatches(void)
 }
 
 /// Dispatches of kernels whose time nobody knows before: the kext ends a job after 2 s, so a slow kernel's first job has to be small, and the
-/// next ones as large as the time allows. A kernel that cannot be slow is one job as before.
+/// next ones as large as the time allows. A kernel that cannot be slow is one job.
 static void slowKernels(void)
 {
     NSError *error = nil;
@@ -8174,8 +8174,8 @@ static void checkWhatTheKernelIsTold(void)
           [NSString stringWithFormat:@"of %d lines about pipelines that work the kernel's log gets %lu, and of one about what is wrong %lu", said, routine, wrong - routine]);
 }
 
-/// What is refused again and again is said the 1st, 2nd, 4th, 8th ... time. On a Pi the login window's process asked for a texture that there is not 28
-/// times in 11 minutes, and each time was a line of the kernel's log.
+/// What is refused again and again is said the 1st, 2nd, 4th, 8th ... time. On a Pi the login window's process asks a few
+/// times a minute for a texture that there is not, and each time would be a line of the kernel's log.
 static void checkSaidAgain(void)
 {
     static const char *const every[] = {"V3DLOG", "V3DDRAWS"}; // with these all is said
@@ -9522,7 +9522,7 @@ static void checkAddresses(void)
     }
     check(best < 20000 * 2000ull, [NSString stringWithFormat:@"one of 4000 buffers is found in %.0f ns", best / 20000.0]);
     [many removeAllObjects];
-    // and where one lies over many others; and to let go of these in the order in which they came. (In a list of 32,000 that was moved, or looked through, each took some 14 us)
+    // and where one lies over many others; and to let go of these in the order in which they came. (In a list of 32,000 that is moved, or looked through, each takes some 14 us)
     enum { MANY = 32000 };
     room.size = 16 << 20;
     id<MTLHeap> wide = [gOurs newHeapWithDescriptor:room];
@@ -9749,7 +9749,7 @@ static void checkProgramsBytes(void)
             // The program gives the bytes back, and has another picture there before the texture is drawn with again
             [(id)texture contentsChanged];
             mach_vm_deallocate(mach_task_self(), at, kBytes);
-            sampleOnce(texture); // with nothing there: this ended the program
+            sampleOnce(texture); // with nothing there: a driver that still reads it ends the program
             right = samples(texture, second);
             mach_vm_address_t again = at;
             if (mach_vm_allocate(mach_task_self(), &again, kBytes, VM_FLAGS_FIXED) != KERN_SUCCESS) {
@@ -9778,7 +9778,7 @@ static void checkProgramsBytes(void)
         }
     }
     // A copy by the CPU, encoded and then committed: the source is given back before the job, once before and once after -commit, which with
-    // V3DASYNC=1 comes back before the job. WindowServer once ended there.
+    // V3DASYNC=1 comes back before the job. A driver that still reads the source then ends the program, be it WindowServer.
     for (int how = 0; how < 4; how++) {
         const BOOL other = how & 1, after = how >> 1;
         mach_vm_address_t at = 0;
@@ -10519,7 +10519,7 @@ static void checkLargeTextures(void)
     checkLate(@"upto16384");
 }
 
-/// Calls that ended a program, let it wait for ever or answered with something wrong
+/// Calls that may end a program, let it wait for ever or answer with something wrong
 /// What small questions are answered as this Mac's GPU answers them (tools/protocols.sh found them)
 static void checkSmallAnswers(void)
 {
@@ -10564,7 +10564,7 @@ static void checkSmallAnswers(void)
             }
         }
     }
-    // and a texture of a buffer has the buffer's, with its storage and cache, whatever was asked (so an M4 Max: 34 of 34 ways to ask)
+    // and a texture of a buffer has the buffer's, with its storage and cache, whatever was asked (so an M4 Max, whichever way it is asked)
     for (size_t k = 0; k < sizeof(plain) / sizeof(plain[0]); k++) {
         id<MTLBuffer> b = [gOurs newBufferWithLength:4096 options:plain[k].asked];
         for (size_t j = 0; j < sizeof(plain) / sizeof(plain[0]); j++) {
@@ -11140,7 +11140,7 @@ static void childUnderLayers(void)
     });
     step("a residency set", ^BOOL {
         if ([g supportsFamily:MTLGPUFamilyApple6]) {
-            return NO; // the layer alone hears YES, when it asks for itself: it ended the program here
+            return NO; // the layer alone hears YES, when it asks for itself: it would end the program here
         }
         MTLResidencySetDescriptor *d = [MTLResidencySetDescriptor new];
         d.label = @"set";
@@ -12362,7 +12362,7 @@ static void checkSurfacesStay(void)
             check(same && gWraps == 2, [NSString stringWithFormat:@"two surfaces painted 50 times each, with a texture for each time: held %d times", gWraps]);
             check(!IOSurfaceIsInUse(one) && [[surfaces valueForKey:@"bytes"] unsignedLongValue] >= 2 * 80000 && CFGetRetainCount(one) > had,
                   @"while its memory waits a surface is there and not in use");
-            // The kext writes the CPU's caches back when it takes memory. That is left out now, so each job has to have it done itself, before and after: also for
+            // The kext writes the CPU's caches back when it takes memory. That is left out here, so each job has to have it done itself, before and after: also for
             // what the CPU wrote into the surface between two paintings
             NSMutableString *const order = [NSMutableString string];
             NSString *each = nil;
@@ -13113,7 +13113,7 @@ static void checkArchives(void)
 @property (nonatomic) NSInteger colorAttachmentMappingState;
 @end
 
-// Programs of the kinds that an archive once refused, or never got: each kind has an archive of its own
+// Programs of the kinds that an archive may easily refuse, or never get: each kind has an archive of its own
 static NSString *const kArchivedKinds = @"#include <metal_stdlib>\n#include <metal_logging>\nusing namespace metal;\n"
     "constant float table[80] = {TABLE};\n" // shorter than the programs that read it
     "struct In { float4 at [[attribute(0)]]; };\n"

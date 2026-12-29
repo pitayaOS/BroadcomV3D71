@@ -3,7 +3,7 @@
 
 /* roots.c: divisions that a reciprocal root saves.
  *
- * A V3D has 1/x and 1/sqrt(x), and makes sqrt(x) of both. So m / (d * d * d) with d = sqrt(x), which is what every sum of forces has in its loop, was 1/sqrt(x), 1/that, and 1/(x * that):
+ * A V3D has 1/x and 1/sqrt(x), and makes sqrt(x) of both. So m / (d * d * d) with d = sqrt(x), which is what every sum of forces has in its loop, would be 1/sqrt(x), 1/that, and 1/(x * that):
  * three instructions of the adder, each waiting for the one before. All of it is y * y * y with y = 1/sqrt(x), and products go beside additions.
  *   1 / (a * (1 / b))   =  b * (1 / a)
  *   1 / x               =  y * y, where y = 1/sqrt(x) is asked for as well and x is no negative number, which has a reciprocal but no root

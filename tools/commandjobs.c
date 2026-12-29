@@ -244,7 +244,7 @@ int main(int argc, char **argv)
     for (uint32_t i = 0; i < 48; i++) { const uint32_t *row = rows[i < 40 ? i : 39]; o[4 * i] = row[8]; o[4 * i + 1] = row[9]; o[4 * i + 2] = row[12]; o[4 * i + 3] = row[12] == 0; }
     run("trial_rows", 3, 0, NULL);
 
-    // 7. one that calls itself, and what nobody has asked for: refused as before there were lists and tables
+    // 7. one that calls itself, and what nobody has asked for: refused, as without lists and tables
     static const char *const again[1] = {"again"};
     refused("trial_again", V3DC_FUNCTION_TABLES, "too deep", 1, again);
     refused("trial_many", V3DC_FUNCTION_TABLES, "3 functions at 22 places are more than the program has room for", 6, linked);

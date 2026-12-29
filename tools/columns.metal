@@ -75,9 +75,9 @@ kernel void right_swap_taken_over(ARGS PLACE)
     }
     out[i] = r0 + r1 * 5 + r3 * 7 + d[0];
 }
-// a random generator whose numbers are places: each is asked for by all after it (compiler/sharing.c). It took 27 s to compile
+// a random generator whose numbers are places: each is asked for by all after it. Without compiler/sharing.c it takes 27 s to compile
 kernel void right_generator(ARGS) { uint q = d[i & 4095], s = uint(n); for (uint k = 0; k < 16; k++) { q = q * 1664525u + 1013904223u; s += d[(q >> 16) & 4095]; } out[i] = s; }
-// and one whose number is in each sum twice: Mesa's search for the terms of an address took twice as long with each step, minutes for these (compiler/mesa.patch, 65)
+// and one whose number is in each sum twice: Mesa's own search for the terms of an address takes twice as long with each step, minutes for these (compiler/mesa.patch, 65)
 kernel void right_long_chain(ARGS)
 {
     uint r = uint(n); uint2 v = uint2(uint(n) * 77u, uint(n) + 5u);

@@ -8,7 +8,7 @@
  *	loop { table[mine] = weights...;  wait;  sum += ... * table[...];  wait; }
  *
  * The second wait is there because the next round writes over what a slower thread still reads. With a second table, and each round taking the other one, nobody does: a thread that
- * writes to the first one again has passed the wait of the round between, to which all others came when they had read. On a V3D 7.1.7 this took 15 % less time (tools/batches.metal).
+ * writes to the first one again has passed the wait of the round between, to which all others came when they had read. On a V3D 7.1.7 this takes 15 % less time (tools/batches.metal).
  *
  * It is right only if a round reads nothing but what the same round has written; else it would get what was there two rounds ago, and not one. Here that is not guessed from a form: the
  * addresses are calculated for every thread of the threadgroup, and each byte that one of them reads must be among those that some thread writes in any case. So they may depend on

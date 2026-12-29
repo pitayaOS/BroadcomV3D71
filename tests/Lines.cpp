@@ -122,7 +122,7 @@ checkCause(const Alone &a, V3DLineNotes::End end)
 
 } // namespace
 
-/// As the notes would be if the GPU held the core's line for good, whatever is done: seen so, but not known, on a V3D 7.1.10
+/// As the notes are if the GPU holds the core's line for good, whatever is done: a V3D 7.1.10 can do so, and why is not known
 void
 aLineThatNothingTakesDownIsTold()
 {
@@ -146,7 +146,7 @@ aLineThatNothingTakesDownIsTold()
     CHECK(a.m.resets == resets + 2 && a.m.gpu.calls(kCore).count() - calls < 20);
 }
 
-/// A few milliseconds, and it is over. The kext as it was would have reset the GPU, and taken that for the cure.
+/// A few milliseconds, and it is over by itself. A reset at once would only be taken for the cure.
 void
 aLineThatGoesDownByItselfNeedsNoReset()
 {
@@ -275,7 +275,7 @@ aLineThatGoesUpAgainIsLookedIntoAgain()
     CHECK(a.text(0).find("the hub's line") == 0 && a.text(0).find("a fault never") == std::string::npos);
 }
 
-/// A V3D 7.1.7, whose register of masks nobody has read
+/// A V3D 7.1.7, of whose register of masks it is not known whether it can be read
 void
 aRegisterThatNobodyKnowsIsNotRead()
 {

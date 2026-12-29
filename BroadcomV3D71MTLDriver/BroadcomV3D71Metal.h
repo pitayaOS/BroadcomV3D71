@@ -182,7 +182,7 @@ enum { kBroadcomV3D71CPUType = 0x01563344 };
 @property (nonatomic, getter=isPointSmoothEnabled) BOOL pointSmoothEnabled;
 @end
 
-/// And a pass's. Tried on an Apple M4: in OpenGL's mode a draw is seen from -w to w in depth, not from 0 (the viewport's range stays what w gives, so
+/// And a pass's. On an Apple M4: in OpenGL's mode a draw is seen from -w to w in depth, not from 0 (the viewport's range stays what w gives, so
 /// OpenGL's 0 to 1 comes as 0.5 to 1), and a point's own y is counted from below. The pipelines' settings of the like change nothing there.
 @interface MTLRenderPassDescriptor (BroadcomV3D71)
 @property (nonatomic) BOOL openGLModeEnabled;

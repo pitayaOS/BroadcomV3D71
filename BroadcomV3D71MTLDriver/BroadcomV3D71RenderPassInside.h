@@ -278,7 +278,7 @@ struct Clip {
     .address = (uint32_t)(picture).address,                                                                                          \
     .memory_format = (picture).blockRows != 0 ? V3D_MEMORY_FORMAT_UIF_NO_XOR : V3D_MEMORY_FORMAT_RASTER,                             \
     .height_in_ub_or_stride = (picture).blockRows != 0 ? (picture).blockRows : (uint32_t)(picture).rowBytes
-/// The same, and upside down if `flips`. The packet's Height does nothing for a picture of rows, as a V3D 7.1.10 showed (tools/visit, scenes flip-...):
+/// The same, and upside down if `flips`. The packet's Height does nothing for a picture of rows, as a V3D 7.1.10 shows (tools/visit, scenes flip-...):
 /// the pass's line y is stored at the address less y rows, so the address is the last line's. That is known of a picture's first row of tiles, about 40 lines, and not of
 /// the others, nor what a tile does that the picture's end cuts. What it does with blocks is not known, and none are given.
 #define PICTURE_FIELDS_TURNED(picture, flips)                                                                                      \

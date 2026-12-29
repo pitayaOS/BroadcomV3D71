@@ -16,7 +16,7 @@
 struct Pass;
 
 /// `list` and then `more` and `one`, each of which may be nil. For lists of what a job needs: Foundation's -arrayByAddingObjectsFromArray: gives one that is in the
-/// caller's autorelease pool as well, and as long as that stands so would all that is in it. Programs that measure or calculate empty theirs seldom: one had
+/// caller's autorelease pool as well, and as long as that stands so would all that is in it. Programs that measure or calculate empty theirs seldom: one can have
 /// a third of the machine's memory in it.
 NSArray *BroadcomV3D71Joined(NSArray *list, NSArray *more, id one) NS_RETURNS_RETAINED;
 

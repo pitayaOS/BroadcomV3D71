@@ -222,7 +222,7 @@ slice_write(struct translator *t, LLVMValueRef i, const char *name, unsigned n)
 	nir_def *width = nir_imm_int(b, (int)block[0]), *height = nir_imm_int(b, (int)block[1]);
 	const bool flat = to->num_components == 1;
 	if (sized) {
-		/* A side of 0 is the block's whole side (seen on an M4; the documentation does not say it). Into a texture of one dimension that writes nothing. */
+		/* A side of 0 is the block's whole side (so an M4; the documentation does not say it). Into a texture of one dimension that writes nothing. */
 		nir_def *across = nir_channel(b, size, 0), *down = nir_channel(b, size, 1);
 		nir_def *most[2] = { nir_umin(b, across, width), nir_umin(b, down, height) };
 		width = flat ? most[0] : nir_bcsel(b, nir_ieq_imm(b, across, 0), width, most[0]);

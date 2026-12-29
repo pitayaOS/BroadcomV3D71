@@ -165,7 +165,7 @@ int main(int argc, const char **argv)
                 NSUInteger compare = depth == nil ? 7 : upTo(3) == 0 ? upTo(7) : (NSUInteger[]){1, 3, 4, 6, 7}[upTo(4)]; // (a depth of 16 bits is one that these can say, k / 15: whether a GPU rounds the depth of a draw before it compares is its own affair.) Metal: 0 never, 1 less, 2 equal, 3 less or equal, 4 greater, 5 not equal, 6 greater or equal, 7 always
                 const BOOL writes = depth != nil && upTo(3) != 0;
                 if (function == 16 && (compare == 7 || compare == 5)) {
-                    compare = 4; // (what is no number fails every test on an M4 Max, also "always" and "not equal". Nobody has seen what a V3D does; the software lets it pass those two)
+                    compare = 4; // (what is no number fails every test on an M4 Max, also "always" and "not equal". What a V3D does is not known; the software lets it pass those two)
                 }
                 s.depthCompareFunction = compare;
                 s.depthWriteEnabled = writes;
@@ -198,7 +198,7 @@ int main(int argc, const char **argv)
                 const BOOL own_ = function == 8 || function == 9 || function == 10 || function == 13 || function == 16, clamps = upTo(2) == 0;
                 const NSUInteger range = upTo(1) == 0 || (clamps && own_) ? 0 : upTo(kind == 1 ? 1 : 4);
                 // (nor a depth outside of a smaller range: an M4 Max clamps it for a function that gives nothing up, and leaves it as it is where the function does, has early tests or a mask)
-                if (upTo(7) == 0 && !own_ && !(clamps && range > 1)) { // (nor what a function is told of a depth that is clamped: an M4 Max says where it was, the software where it is, and a V3D has not been asked)
+                if (upTo(7) == 0 && !own_ && !(clamps && range > 1)) { // (nor what a function is told of a depth that is clamped: an M4 Max says where it was, the software where it is, and what a V3D says is not known)
                     q.z = upTo(1) == 0 ? -0.25f : 1.25f;
                 }
                 if (samples == 1 && function == 12) {

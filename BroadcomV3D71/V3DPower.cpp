@@ -58,7 +58,7 @@ IOReturn startClock(V3DFirmwareFunction firmware, void *context, uint32_t *hertz
         return kIOReturnNotReady;
     }
 
-    // The third word, "skip setting turbo": 0, as at every start that worked.
+    // The third word, "skip setting turbo": 0; no other value is known to work.
     uint32_t rate[3] = { kV3DClock, highest[1], 0 };
     result = firmware(context, kSetClockRate, rate, 3);
     if (result != kIOReturnSuccess) {
@@ -89,7 +89,7 @@ IOReturn letGoOfLine(const V3DWords &pm)
 /// the state on the way must be over. What nobody saw between the two does not matter, so a slow machine or a thread that is held up only makes it later.
 IOReturn command(const V3DWords &sms, uint32_t offset, uint32_t bit, uint32_t gone)
 {
-    // The command's bit alone: so it was written at every start that worked.
+    // The command's bit alone: no other way to write it is known to work.
     uint32_t last = sms.read(offset);
     sms.write(offset, bit);
 

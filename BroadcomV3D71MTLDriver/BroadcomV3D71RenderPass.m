@@ -158,7 +158,7 @@ static uint32_t clampFor(const struct Target *target)
 /// what the format can hold, so that is done here. Red first, also for a format that has blue first in memory: red and blue
 /// change places when the tile is stored, cleared pixels like drawn ones, as in Mesa's v3dv (get_hw_clear_color). (To
 /// swap the two here, as Mesa's v3d_tlb_clear() does it for formats that it swaps in the fragment program, gives a clear colour
-/// with red and blue exchanged, as caprobe --fetch showed on a Pi.)
+/// with red and blue exchanged, as caprobe --fetch shows on a Pi.)
 static void clearWords(const struct Target *target, MTLClearColor colour, uint32_t words[4])
 {
     double c[4] = {colour.red, colour.green, colour.blue, colour.alpha};
@@ -421,7 +421,7 @@ static void putLoads(struct List *l, const struct Pass *pass, uint32_t covered)
 
 /// A pass in which nothing is drawn, and which clears pixels of 10 bits a channel: into `words` the same pass with each of these pixels as
 /// one word. As four 16-bit floats, which they are for blending, they take twice the GPU's memory for a tile, so the tiles are half as large;
-/// a screen of 3840 x 2160 took 5.1 ms on a V3D 7.1, and 2.8 as words. NO: the pass is not like that, or does more than clear.
+/// a screen of 3840 x 2160 takes 5.1 ms on a V3D 7.1, and 2.8 as words. NO: the pass is not like that, or does more than clear.
 static BOOL clearsWords(const struct Pass *pass, struct Pass *words)
 {
     const struct DepthStencil *zs = &pass->zs;
@@ -1306,7 +1306,7 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
     // First those that can cover, as it takes the processor thousands of instructions for a draw: a tile at least, or the others do not matter; and none does if they cover all.
     // To follow a vertex takes a Pi's processor some 6 us, and a tile is loaded in 0.5 (a film of 1920 x 1080: 6.86 ms and 6.59 without), or in 12 while others keep the memory
     // busy. So a pass gets one vertex for so many tiles that its covering draws may reach, and as many again for what they are found to cover. Four vertices for each
-    // tile covered, and 96 to begin with, took a fifth of WindowServer's time while a window was dragged.
+    // tile covered, and 96 to begin with, take a fifth of WindowServer's time while a window is dragged.
     BOOL any = NO, whole = NO;
     uint32_t followed = 0;
     struct BroadcomV3D71Box reached = {UINT16_MAX, UINT16_MAX, 0, 0, 0, false};
@@ -1816,7 +1816,7 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
 }
 
 /// Of a texture that the job drew into without storing into its copy for sampling (after a barrier, where a draw reads it, for one): only the groups of
-/// tiles that were drawn are old in the copy, if the pass kept the rest. NO if that is not known, and then nothing is told. A caret in a glass field had
+/// tiles that were drawn are old in the copy, if the pass kept the rest. NO if that is not known, and then nothing is told. Without this a caret in a glass field has
 /// the CPU copy the whole screen for each picture.
 - (BOOL)tellsDrawnPartOf:(BroadcomV3D71Texture *)texture
 {
@@ -2839,7 +2839,7 @@ static NSString *colourOf(MTLRenderPassColorAttachmentDescriptor *colour, struct
 /// Of a picture that is larger than the pass, and whose copy for sampling the pass stores into: what the GPU stores beyond the pass, up to
 /// the edge of a tile, need not be the same in the picture's two orders of pixels. So these strips of the copy are old after the pass, and
 /// no more than these: Core Animation's own textures are larger than what it draws into them, for a whole screen by 8 rows, and a copy of
-/// all of it for each pass took most of a core. Adds what is to be called when the job is done.
+/// all of it for each pass takes most of a core. Adds what is to be called when the job is done.
 static void edgesOf(MTLRenderPassColorAttachmentDescriptor *colour, const struct Colour *c, const struct Pass *pass, NSMutableArray *edges)
 {
     const NSUInteger right = MIN(((NSUInteger)pass->width + pass->tileWidth - 1) / pass->tileWidth * pass->tileWidth, (NSUInteger)c->picture.width);
@@ -4923,7 +4923,7 @@ static enum Reached reaches(BroadcomV3D71RenderCommandEncoder *self, const struc
 }
 
 /// The program is told by its command buffer's error, whose other work is done; the log says each text once in a program's life, as what is
-/// left out is left out of every frame. WindowServer is not told: what it would do with an error has not been tried, and a screen
+/// left out is left out of every frame. WindowServer is not told: what it would do with an error is not known, and a screen
 /// without one of its draws is better than none.
 - (void)leftOut:(NSString *)why DIRECT
 {
@@ -5928,7 +5928,7 @@ enum { kMostViewport = 8192 };
         }
         _clipCount++;
     }
-    // Which way round is the front was right on a V3D 7.1.10: tools/scenes.m, cullback and facing
+    // Which way round is the front is right on a V3D 7.1.10: tools/scenes.m, cullback and facing
     // The depth and stencil tests: no depth test without an attachment for it, as Metal has it. For a stencil test there is always one: attachesStencil
     const struct BroadcomV3D71DepthStencil *tests = _part != kWhole ? &_partTests : _depthStencil.tests;
     // (the function's own stencil value in the place of the references; ones for each bit of a value that is not the same everywhere)
@@ -6797,7 +6797,7 @@ SHARED struct Placed placeUniforms(__unsafe_unretained BroadcomV3D71RenderComman
 }
 
 /// The fields of the GPU's record of a draw that go by its programs alone, for placeShaderRecord. (Mesa's packers have to be told to stay in a draw's
-/// function, now that there are two that call them.)
+/// function, as there are two that call them.)
 SHARED void packRecord(struct KnownPrograms *p, const struct BroadcomV3D71Drawing *drawing, MTLPrimitiveType type, BOOL samples4, BOOL later)
 {
     const struct v3dc_pipeline *programs = drawing->programs;
@@ -6878,7 +6878,7 @@ SHARED uint32_t valuesRead(const struct v3dc_pipeline *programs, uint32_t i, BOO
 
 /// The last element of an attribute's array that is whole within its buffer. An index beyond comes from a program's mistake, or a translator's
 /// (MoltenVK's for indices of 8 bits): on Apple's GPUs that costs a wrong picture, here it would be a bad address and a reset. The V3D gives
-/// zeros for an index beyond this one, and reads this one (seen on 7.1.10: the scene "beyond").
+/// zeros for an index beyond this one, and reads this one (so a 7.1.10: the scene "beyond").
 SHARED uint32_t lastElement(const struct Bound *bound, uint32_t offset, uint32_t stride, uint32_t type, uint32_t count)
 {
     const uint32_t each = type == ATTRIBUTE_FLOAT || type == ATTRIBUTE_INT ? 4 : type == ATTRIBUTE_BYTE ? 1 : 2;
@@ -9312,7 +9312,7 @@ static BOOL addSpan(BroadcomV3D71RenderCommandEncoder *self, struct Spans *all, 
 /// Colour attachments that have no memory of their own, and that no draw of the pass writes or reads, are left out before the job is made. Core Animation gives its passes one or two of them, for
 /// the few draws that need them; with 8 bytes more for each pixel the GPU's tiles are half as large, and each is cleared after each tile. Only a pass whose draws are all known now. The start of
 /// the binner's list has the size of the tiles, and is written anew; nothing else that is written by now goes by it.
-/// One that is written and never read stays: the programs give a colour for it, and what the GPU does with one for a target that is not there nobody has shown (Mesa makes no such program).
+/// One that is written and never read stays: the programs give a colour for it, and what the GPU does with one for a target that is not there is not known (Mesa makes no such program).
 - (void)dropsIdleColours
 {
     static BOOL never;

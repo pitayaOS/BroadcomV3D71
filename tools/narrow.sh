@@ -5,7 +5,7 @@
 #
 # narrow.sh <soft.dylib>: bytes and 16-bit numbers beside each other (tools/narrow.metal, tools/narrow.m) by our plug-in on the V3D in software, read together (the default) and one by
 # one (V3DC_NARROW_AS_WRITTEN), for both chips: the same results as this Mac's GPU wherever the buffer is bound and ends, and fewer lookups for the kernels called row_..., bound at 4; at 1
-# as many as one by one. (That a buffer bound at 1 would go wrong otherwise the software does not show: its TMU reads words at any byte. Whether a V3D's does nobody has asked.)
+# as many as one by one. (That a buffer bound at 1 would go wrong otherwise the software does not show: its TMU reads words at any byte. Whether a V3D's does is not known.)
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."

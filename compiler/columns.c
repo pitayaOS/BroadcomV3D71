@@ -7,7 +7,7 @@
  *
  * is y and x, if x is below 32 and nothing goes over 2^32. It matters less for the two instructions than for the places in memory that are made of them: where nobody sees that `column`
  * is another thing than `row`, tables in threadgroup memory cannot be turned round, lanes do not share a row, and words beside each other stay lookups of their own. A product of
- * matrices written so went to its tables nine times a round, and three times where it was given x and y.
+ * matrices written so goes to its tables nine times a round, and three times where it is given x and y.
  *
  * OpenCL has such numbers in 64 bits, which are two words by now, with a carry from one to the other that never comes: it goes as well, and what is too small for the upper word.
  *

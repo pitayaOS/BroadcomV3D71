@@ -5,7 +5,7 @@
  *
  * Mesa makes loops and ifs of a function's jumps (nir_lower_goto_ifs()). What a loop's body leaves as it was, a ray's direction for one, then goes through a phi
  * wherever two ways meet, and some of these phis read each other in a circle: each is a value of its own for nir_opt_remove_phis(), which looks at one at a time.
- * A register and one or two moves in each round are what that costs, and a path tracer's loop had twelve such values.
+ * A register and one or two moves in each round are what that costs, and a path tracer's loop may have twelve such values.
  *
  * So all that a phi can be is followed back here, through phis, choices and moves, until something else is found. If that is one value alone, or nothing beside it,
  * then so is the phi, on one condition: the value is made before each of the phis passed on the way, whatever way the program takes ("dominates"). Without it one of

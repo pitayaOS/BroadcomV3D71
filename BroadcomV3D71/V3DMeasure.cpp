@@ -20,7 +20,7 @@ constexpr uint32_t kUniforms = 0x1000, kData = 0x2000, kWords = 16; // in the co
 constexpr uint32_t kValid = 1 << 28;                                // of an entry. Bit 29 would make it writable.
 constexpr uint32_t kNotValid = 1 << 4, kWriteViolation = 1 << 5;    // in the hub's interrupt status
 constexpr uint32_t kSettings = 0x060d0c01;                          // the memory unit's control register in use: on, and all seven settings
-constexpr uint32_t kProgramsLimit = 2000000;                        // as a program's job has it: with the memory busy while the system starts a job of 5 us took 47 ms
+constexpr uint32_t kProgramsLimit = 2000000;                        // as a program's job has it: with the memory busy while the system starts a job of 5 us can take 47 ms
 
 // what is in each place before a job, by word
 constexpr uint32_t ours(uint32_t i) { return 0x0a6e0000 + i; }
@@ -46,8 +46,8 @@ holds(const V3DWords &words, uint32_t at, Word word)
 
 #define SAY(...) do { char line[320]; snprintf(line, sizeof(line), "v3dstates: " __VA_ARGS__); say(context, line); } while (0)
 
-/// With all settings on, as programs have it. There were 12 more, each with one setting off, on both chips; with one of them on its way a V3D 7.1.10 and the whole machine with it
-/// stood still, once in ten starts (27 December 2026, the cause is not known). The driver needs none of what they showed, and nothing here can take a setting away any more.
+/// With all settings on, as programs have it. There is no case with one of them off: on the way through such cases a V3D 7.1.10, and the whole machine with it, may
+/// stand still, about once in ten starts (the cause is not known). The driver needs nothing that they would show, and nothing here can take a setting away.
 const V3DMeasure::Case V3DMeasure::kCases[] = { { false }, { true } };
 
 /// One reset, as it is or after a job that hangs; *stays: the state that it ends with
@@ -136,10 +136,10 @@ V3DMeasure::tellFailure(V3DGPU &gpu, const Memory &m, uint32_t round, const char
     }
 }
 
-/// The sign that a flush is at work was never seen. Either it is over before the first look, or the sign comes later, and whoever goes on without it reads by an old
+/// The sign that a flush is at work does not show. Either it is over before the first look, or the sign comes later, and whoever goes on without it reads by an old
 /// entry. So an entry is turned from one page of ours to another, the unit told to forget, and the page read at once: in quiet, with the memory busy, and with the memory
 /// busy and the unit told twice, which waits for the first time in any case. And without telling it: if that finds nothing old, the GPU keeps no entry from one job to the
-/// next, and this shows nothing. A V3D 7.1.10 had one job fail in 15,778 (27 December 2026); so a failure is told, the GPU reset, and the next round begun.
+/// next, and this shows nothing. On a V3D 7.1.10 about one job in 16,000 may fail; so a failure is told, the GPU reset, and the next round begun.
 bool
 V3DMeasure::turnEntries(V3DGPU &gpu, const Memory &m, IOReturn *reset)
 {
@@ -368,7 +368,7 @@ V3DMeasure::tryCase(V3DGPU &gpu, const Memory &m, const Case &c, unsigned *other
     uint32_t microseconds;
     const IOReturn result = gpu.compute(job, kProgramsLimit, &microseconds);
     // The fault may be told before the program has gone on, if it goes on: a moment for that, and what it wrote is brought to memory. And the hub's interrupt may come later than
-    // the end of the job, which looks at the hub's status itself (seen on a 7.1.10)
+    // the end of the job, which looks at the hub's status itself (so on a 7.1.10)
     v3dDelayMicroseconds(2000);
     const uint32_t kinds = gpu.faultKinds();
     const V3DGPU::MemoryUnit unit = gpu.memoryUnit();

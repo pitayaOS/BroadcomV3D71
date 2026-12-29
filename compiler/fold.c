@@ -669,7 +669,7 @@ through_register(nir_def *def, void *data)
 }
 
 /* What a SIMD group takes from one place is another value for each group, but Mesa's analysis has it the same for all where the instruction is a shuffle:
- * the groups that one thread does the work of got the value of the last. For read_invocation it knows */
+ * the groups that one thread does the work of would get the value of the last. For read_invocation it knows */
 static bool
 from_one_place(nir_builder *b, nir_intrinsic_instr *i, void *data)
 {

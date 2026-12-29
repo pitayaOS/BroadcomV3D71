@@ -11,7 +11,7 @@
 //  something in them.
 //
 //  What tells them apart is the first byte of a tile's list. The binner ends the list of every tile, so that one without anything begins
-//  with the command that returns from it (seen on V3D 7.1.7). Before the job that byte is set to one that no list begins with, so that
+//  with the command that returns from it (so a V3D 7.1.7). Before the job that byte is set to one that no list begins with, so that
 //  nothing old is taken for the binner's: whatever is not surely empty is drawn.
 //
 

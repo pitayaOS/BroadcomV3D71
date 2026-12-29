@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /* known.c: Core Animation's general function is 30,000 instructions of NIR, and what is left of it for the contents of one draw some
- * hundreds. Copying all of it, only to throw nearly all of it away, was three quarters of the time of such a pipeline. So
+ * hundreds. Copying all of it, only to throw nearly all of it away, would be three quarters of the time of such a pipeline. So
  * here the kept shader is walked once, from the top, along the ways that the contents leave open; then what is needed is found from the
  * end back; and only that is copied. */
 #include <stdlib.h>

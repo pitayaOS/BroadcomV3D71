@@ -5,7 +5,7 @@
 # shaders.sh: BroadcomV3D71/V3DPrograms.cpp and V3DScenes.cpp from shaders/generate.c and triangle.c, with Mesa's V3D compiler. Fetches and configures Mesa in build/mesa the
 # first time. Only needed when a shader changes: its output is in git.
 set -euo pipefail; cd "$(dirname "$0")/.."; root="$PWD"; version=26.3.2
-sum=a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d    # of the archive first used; Mesa's server had none to compare it with
+sum=a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d    # our own, of the archive that this driver is built with: Mesa's server has none to compare it with
 mkdir -p build/mesa; cd build/mesa; [ -d venv ] || { uv venv -q venv; VIRTUAL_ENV="$PWD/venv" uv pip install -q mako==1.4.3 markupsafe==3.0.4 pyyaml==6.0.5 packaging==26.4 setuptools==84.2.1; }
 export PATH="$PWD/venv/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:$PATH" PKG_CONFIG_PATH="$PWD/nodrm/pc" CPATH="$PWD/nodrm/include"
 if [ ! -d src ]; then

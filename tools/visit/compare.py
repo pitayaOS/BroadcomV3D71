@@ -10,14 +10,14 @@ even if the job should not have written it at all ("beside"), and no difference 
 The words for a job:  RIGHT   not a bit differs, but in "own" memory
                       NEARLY  every difference is as small as LIMITS says: rounding
                       WRONG   anything else, be it one byte
-What is left of a block of 256 bytes at the edge of a picture in blocks counts for nothing if the picture has a pixel in that block: a V3D 7.1.10 stores whole blocks there (28 December 2026: 124 jobs, none
+What is left of a block of 256 bytes at the edge of a picture in blocks counts for nothing if the picture has a pixel in that block: a V3D 7.1.10 stores whole blocks there (as measured, and none
 beyond such a block). A job whose passes blend over each other may say its own limits: "limits <steps of 8 bits> <difference of a half>"."""
 import bisect
 import math
 import struct
 
 # LIMITS: the most that rounding may make. Steps of a format's own numbers; and of floats: last places, or a part of the largest number in the same picture or buffer (a sum of large numbers that
-# comes out near 0 has the large ones' errors). 128 last places of 32 bits are a 500th of a step of 8 bits: of 281 jobs on V3D 7.1.10 the most that PART did not cover was 70, in two pixels of CICrystallize
+# comes out near 0 has the large ones' errors). 128 last places of 32 bits are a 500th of a step of 8 bits: on a V3D 7.1.10 the most that PART does not cover is 70, as measured, in two pixels of CICrystallize
 STEPS = {"unorm": 1, "snorm": 1, "curved": 1}
 PLACES = {"f32": 128, "f16": 2}
 PART = {"f32": 2.0 ** -20, "f16": 2.0 ** -11}

@@ -180,7 +180,7 @@ def unlike(stored, memory, base, width, height, cpp, to, layout, padded):
     if not differ:
         return "; the GPU's own copy at 0x%x is right" % to
     # A pass that ends within a block of 8 x 8 stores the whole block into the copy, and only its own pixels into the picture
-    # (seen on V3D 7.1.10): what the plug-in makes anew after such a pass is the strips at its edges.
+    # (a V3D 7.1.10 does so): what the plug-in makes anew after such a pass is the strips at its edges.
     right, bottom = min([x for x, y in differ if y == 0], default=width), min([y for x, y in differ if x == 0], default=height)
     inside = sum(x < right and y < bottom for x, y in differ)
     return "; the GPU's own copy at 0x%x: %d of %d pixels differ, %d of them within %d x %d, none beyond %d x %d" % (
@@ -247,8 +247,8 @@ def run(fd, handle, base, memory, size, path):
     for address, length in job["spans"]:
         if address < base or address + length > base + size:
             return "the job's memory at 0x%x is not in the buffer at 0x%x: make it with V3DBASE=0x%x" % (address, base, base)
-    # What a job stores has to be in the ranges that it names: only there is what the jobs before left kept. (Copies for sampling once
-    # were not: a pass that drew only some tiles left zeros in the others, which no Mac and no driver does.)
+    # What a job stores has to be in the ranges that it names: only there is what the jobs before left kept. (Copies for sampling
+    # too: else a pass that draws only some tiles leaves zeros in the others, which no Mac and no driver does.)
     for name, address, row, _, height, rows in job["stored"]:
         length = stored_bytes(row, height, rows)
         if not any(start <= address and address + length <= start + count for start, count in job["spans"]):
@@ -381,8 +381,8 @@ def main():
     elif len(sys.argv) >= 4 and sys.argv[1] == "run":
         size = int(sys.argv[2], 0)
         fd = open_v3d()
-        # A job is for one revision of the GPU: 7.1.10 has fields of the shader's record in other places than 7.1.7, and hangs at them
-        # (three of 103 jobs did). So each job says which ("# gpu 7.1.<patch>"), and none is run unless all are for this one.
+        # A job is for one revision of the GPU: 7.1.10 has fields of the shader's record in other places than 7.1.7, and can hang
+        # at a job for that one. So each job says which ("# gpu 7.1.<patch>"), and none is run unless all are for this one.
         own = "# gpu 7.1.%d" % patch(fd)
         others = [path for path in sys.argv[3:] if own not in open(path).read().splitlines()]
         if others:

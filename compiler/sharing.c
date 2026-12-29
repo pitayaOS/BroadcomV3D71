@@ -157,7 +157,7 @@ is_whole(const struct place *p, uint32_t of)
 static bool take_apart(const struct sharing *m, nir_scalar s, struct place *p, unsigned deep);
 
 /* What one question about a place has found out so far. A number that is made of itself in each step, as those of a random generator are, is asked for twice or
- * more by each one after it: sixteen steps took 27 s. The shader does not change during a question, so nothing here is ever out of date. The depth belongs to the
+ * more by each one after it: sixteen steps would take 27 s. The shader does not change during a question, so nothing here is ever out of date. The depth belongs to the
  * key: what is too deep from one side is near enough from another. */
 struct found {
 	struct hash_table *table;       /* NULL: only a few so far */
@@ -1682,8 +1682,8 @@ keep_own(nir_shader *s, unsigned most)
  * reads memory, but for a buffer's words that may be read at any time, or can fail: so it does not matter that some of these rounds may never come.
  *
  * What is the same in each round goes out of the loop anyway, and a place in a row, `(start + round) * 4 + table`, is one addition. A product of matrices whose lanes read eight
- * such rows had them handed round for the multiplications in `start`, which its loop did not do: 72 instructions in a round for 53, and the eight numbers took the registers
- * that its lookups wait in, so that each waited for the one before. It took 60 % longer. */
+ * such rows would have them handed round for the multiplications in `start`, which its loop does not do: 72 instructions in a round for 53, and the eight numbers take the registers
+ * that its lookups wait in, so that each waits for the one before. That takes 60 % longer. */
 enum { MOST_COUNTED = 256, OVERHEAD = 10, WORTH = 12 };
 
 struct counted {
@@ -2420,7 +2420,7 @@ halve_tables(nir_shader *s)
  *
  * The GPU has no division of whole numbers, and for any two of 32 bits Mesa needs 35 instructions, with two multiplications of which the upper half counts.
  * Below 2^24 a float has the number itself: times the reciprocal of the divisor it is the quotient, or a little less where the reciprocal was made a little
- * smaller first, and the remainder says whether one is missing. The GPU's reciprocal may be two steps off for this. (Tried on a CPU with each such reciprocal
+ * smaller first, and the remainder says whether one is missing. The GPU's reciprocal may be two steps off for this. (So it is on a CPU with each such reciprocal
  * for every divisor to 70,000 and 100,000 others, at the numbers where the quotient changes.)
  *
  * What is small is mostly a thread's place, with which kernels find rows and columns. How large that gets the dispatch says, and not the kernel: the program

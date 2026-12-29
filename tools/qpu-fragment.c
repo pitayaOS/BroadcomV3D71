@@ -90,7 +90,7 @@ main(int argc, char **argv)
 	for (int i = 6; i < argc; i++) {
 		const char *equals = strchr(argv[i], '=');
 		if (strcmp(argv[i], "floats") == 0) options.targets.unorm8 = 0;
-#ifndef BEFORE_NEAR             /* (for a library from before there was one: the header is its own then) */
+#ifndef BEFORE_NEAR             /* (for a library that does not have it: the header is its own then) */
 		else if (strcmp(argv[i], "near") == 0) options.fragment_near = true;
 #endif
 		else if (strcmp(argv[i], "known") == 0) known = true;

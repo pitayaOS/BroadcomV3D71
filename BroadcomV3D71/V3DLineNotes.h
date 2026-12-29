@@ -5,8 +5,8 @@
 //  V3DLineNotes.h
 //  BroadcomV3D71
 //
-//  What is noted down when an interrupt line stays up although the GPU has nothing to tell. That was seen three times on a V3D 7.1.10 and
-//  never understood, as the kext reset the GPU at once. So now the least is tried first, one thing after the other, and what took the line
+//  What is noted down when an interrupt line stays up although the GPU has nothing to tell. A V3D 7.1.10 may do that, and why
+//  is not known: a reset at once would hide it. So the least is tried first, one thing after the other, and what takes the line
 //  down tells the cause.
 //
 

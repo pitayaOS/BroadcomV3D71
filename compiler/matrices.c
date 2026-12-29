@@ -3,8 +3,8 @@
 
 /* matrices.c: matrices of 8 x 8 numbers that the 32 threads of a SIMD group hold together (simdgroup_matrix), two numbers each.
  *
- * Which two is not told by Metal, but functions count on it: they fill a matrix from its threads' numbers (thread_elements()). It was read from an
- * M4 Max with public calls. With the bits of a thread's place in its SIMD group from the lowest on,
+ * Which two is not told by Metal, but functions count on it: they fill a matrix from its threads' numbers (thread_elements()). It is as on an
+ * M4 Max, by what public calls show. With the bits of a thread's place in its SIMD group from the lowest on,
  * a b c d e, and a number's place n in the thread: row = b + 2 c + 4 e, column = n + 2 a + 4 d. A row of a matrix is with four threads that differ in
  * a and d, a pair of columns with eight that differ in b, c and e. */
 #include "air_inside.h"

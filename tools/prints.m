@@ -413,7 +413,7 @@ int main(int argc, char **argv)
         [(id)ours initFeatureQueries];
         [(id)ours initWorkarounds];
         // Metal makes this set once in a process, for the first of its devices that has a log: the second one would get no log
-        // (the device does not keep it: it was gone when the logs were made, and what had its memory got the messages)
+        // (the device does not keep it: unless this does, it is gone when the logs are made, and what has its memory gets the messages)
         static id<MTLResidencySet> set;
         set = [ours newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:NULL];
         [(id)ours setInternalLogBufferResidencySet:set];
@@ -486,7 +486,7 @@ int main(int argc, char **argv)
                 [(id)log decodeLog];
                 jobs++;
             }
-            // macOS 27.2 hears what is written to os_log_disabled as well (seen on an Apple M-series GPU). Its name says that it is not, and here it is not
+            // macOS 27.2 hears what is written to os_log_disabled as well (with an Apple M-series GPU). Its name says that it is not, and here it is not
             [want filterUsingPredicate:[NSPredicate predicateWithFormat:@"NOT SELF CONTAINS 'nobody hears' AND NOT SELF CONTAINS 'silent 1'"]];
             BOOL named = YES;
             if ([name isEqualToString:@"chosen"] || [name isEqualToString:@"turns"]) { // see there

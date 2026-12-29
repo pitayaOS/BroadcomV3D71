@@ -2069,7 +2069,7 @@ LINKED = [
 
 
 def private(name):
-    """Kernels that sample with a setting which Metal's headers do not have: one such setting hung an M4, and with it the screen of whoever worked there.
+    """Kernels that sample with a setting which Metal's headers do not have: one such setting hangs an M4, and with it the screen of whoever works there.
     They are made only with V3DPRIVATE=1: on a Mac that nobody works at, or with that Mac's numbers (REFERENCE, tools/functions.sh)."""
     return "cubic" in name and not os.environ.get("V3DPRIVATE")
 

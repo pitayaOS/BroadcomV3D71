@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // blurs [<rounds> [<width> <height>]]: Apple's blur kernels (MPSImageConvolution), timed by the GPU's own clock, with the compiler's two orders of a program: the one that saves
-// registers, and the one of before (V3DC_FIRST_ORDER). Each in processes of its own, by turns, in one start of the machine; and whether both leave the same picture.
+// registers, and the first one (V3DC_FIRST_ORDER). Each in processes of its own, by turns, in one start of the machine; and whether both leave the same picture.
 // On another GPU than ours both are the same program.
 //   xcrun clang -fobjc-arc -framework Metal -framework Foundation -framework MetalPerformanceShaders -o blurs tools/blurs.m
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
@@ -99,7 +99,7 @@ int main(int argc, char **argv)
             }
         }
         for (int turn = 0; turn < 2 * rounds; turn++) {
-            const int which = turn & 1; // 0: as before
+            const int which = turn & 1; // 0: the first order
             setenv("V3DALLOW", which == 0 ? "1655" : "631", 1);
             int ends[2];
             pipe(ends);

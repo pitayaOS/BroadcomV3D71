@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from compare import SAID  # what our driver and the GPU in software say of work that was not done
 
 # How far a number may be from the processor's, as a part of the biggest of its result. The GPU calculates networks in halves, whose steps are 1 in 2,048 (1 in 1,000 between two powers of two), and the
-# processor takes 32 bits or whole numbers of 8 bits for some of the same layers; what two dozen layers make of that was 4 in 1,000 at most when this was written (U2Head).
+# processor takes 32 bits or whole numbers of 8 bits for some of the same layers; what two dozen layers make of that is 4 in 1,000 at most (U2Head).
 TOLERANCE = {"ml": 0.01, "vn": 0.01, "fx": 0.02}
 # The fewest jobs that a case must have had. Pictures are made smaller for a network by one to three jobs, so a few jobs alone do not say that the network ran there.
 LEAST = {"ml": 20, "vn": 40, "fx": 6}

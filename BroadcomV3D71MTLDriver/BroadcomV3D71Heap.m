@@ -421,7 +421,7 @@ static BOOL isIn(NSRange inner, NSRange outer)
     return before;
 }
 
-/// What a resource of the heap has: the heap's storage, cache and tracking, whatever was asked for it (so an M4 Max: 9 of 9 ways to ask). Nothing here goes by the tracking
+/// What a resource of the heap has: the heap's storage, cache and tracking, whatever was asked for it (so an M4 Max, whichever way it is asked). Nothing here goes by the tracking
 - (MTLResourceOptions)optionsFor:(MTLResourceOptions)options
 {
     return self.resourceOptions;

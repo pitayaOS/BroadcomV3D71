@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // tools/protocols.m, the third part: what Metal's language and Apple's tables of families name and no property or value asks for. Each line has the lowest family that promises it (by the
-// tables of October 2026; "Mac2" by what was noted of the edition of 2024, which
-// was not at hand: what it says of Mac2 with "varies" has no Mac2 here) and the smallest function that needs it. "yes": there is a pipeline, and with the V3D in software a dispatch or a
+// tables of October 2026; "Mac2" by notes of the edition of 2024, not by
+// the edition itself: what it says of Mac2 with "varies" has no Mac2 here) and the smallest function that needs it. "yes": there is a pipeline, and with the V3D in software a dispatch or a
 // triangle went through; what it calculated is not looked at here (tools/functions.sh and tools/scenes.m do that).
 
 static const struct Promise { const char *by, *what; char kind; const char *source; } kPromises[] = { // kind: k a kernel, f a fragment function, s one that has to do with stencils, v a vertex function, r of ray tracing (never on this Mac's GPU)

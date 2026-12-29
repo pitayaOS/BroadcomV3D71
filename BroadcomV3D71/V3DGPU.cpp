@@ -90,7 +90,7 @@ enum : uint32_t {
     kMMUViolationAddress = 0x1234,
 
     // In microseconds. Both are over at once, but not when processors keep the memory busy: two cores that read small blocks from all
-    // over made a picture of 11 ms take 300, and three nearly 2 s.
+    // over make a picture of 11 ms take 300, and three nearly 2 s.
     kCacheLimit = 1000000,
     kStopLimit = 100000, // from a job's interrupt until its list is at its end
     kLooks = 8,          // times that a job is looked at within its limit
@@ -197,7 +197,7 @@ V3DGPU::recover()
     (void)_c.core.read(kIntStatus);
     (void)_c.hub.read(kIntStatus);
     __atomic_store_n(&_inReset, false, __ATOMIC_SEQ_CST);
-    // What was written to a bad address lies in the spare page, and whoever reads from one finds it there (measured on a V3D 7.1.7 and a 7.1.10): it would be another
+    // What was written to a bad address lies in the spare page, and whoever reads from one finds it there (so a V3D 7.1.7 and a 7.1.10): it would be another
     // program's. Each such access is told, and no job runs after one before this.
     for (uint32_t at = 0; _c.spare.isValid() && at < 4096; at += 4) {
         _c.spare.write(at, 0);

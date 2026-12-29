@@ -385,7 +385,7 @@ static BOOL layoutFor(MTLTextureDescriptor *d, NSUInteger firstRowBytes, struct 
         return NO;
     }
     // A texture that is of no use to the GPU is none for a program, which finds out here and not from its first command buffer. macOS's
-    // frameworks and WindowServer have it, as they copy into some and out of them, and what they do without has not been tried.
+    // frameworks and WindowServer have it, as they copy into some and out of them, and what they do without is not known.
     const NSUInteger most = mostPixels(type, l->samples, isDrawnInto(d));
     if ((l->width > most || l->height > most || onlyCopied(d.pixelFormat)) && BroadcomV3D71TellsCaller()) {
         return NO;
@@ -491,7 +491,7 @@ enum { kSharedPlane = 1000 }; // for the copies' names
     }
     const NSUInteger larger = MAX(descriptor.width, descriptor.height);
     if (descriptor.sampleCount > 1 && larger > BroadcomV3D71MostPixelsOfFour() && larger <= kBroadcomV3D71MostPixels) {
-        return @": with several samples a pixel it has 4096 pixels a side at most, as no V3D has shown more yet (V3DWIDEFOUR=1 allows 7680)";
+        return @": with several samples a pixel it has 4096 pixels a side at most, as more is untried on a V3D (V3DWIDEFOUR=1 allows 7680)";
     }
     if (larger > kBroadcomV3D71MostPixels && larger <= mostPixels(descriptor.textureType, descriptor.sampleCount, NO)) {
         return isDrawnInto(descriptor) ? @": the GPU draws into 7680 pixels a side at most, and a larger texture is only for functions, by its usage" : @"";
@@ -577,7 +577,7 @@ static NSUInteger planeBytes(IOSurfaceRef surface, size_t plane, NSUInteger line
                      (unsigned long)descriptor.height, (unsigned long)descriptor.textureType, (unsigned long)descriptor.mipmapLevelCount]];
         return nil;
     }
-    // The lines of the surface are taken for lines of the texture's pixels, whatever the surface's own have: this is all that Metal asks, as tried on a
+    // The lines of the surface are taken for lines of the texture's pixels, whatever the surface's own have: this is all that Metal asks, as on a
     // Mac. Video of the kinds '2vuy' and 'yuvs' has two pixels in four bytes, which a program takes for pixels of two bytes or for half as many of
     // four; and macOS's login window takes a window's four pixels for one of 16 bytes.
     const BOOL pairs = isPairs(compressed(descriptor.pixelFormat));
@@ -629,8 +629,8 @@ static NSUInteger planeBytes(IOSurfaceRef surface, size_t plane, NSUInteger line
     }
     // The surface stays as long as its memory is held. It counts as in use only while a command buffer works with it
     // (BroadcomV3D71CommandBuffer): programs look for one that is not in use for their next frame, among surfaces that have
-    // textures all the time. WindowServer's display streams (screen sharing, screen recordings) gave no frame while a texture
-    // alone kept its surface in use.
+    // textures all the time. WindowServer's display streams (screen sharing, screen recordings) give no frame while a texture
+    // alone keeps its surface in use.
     BroadcomV3D71Memory *memory = [device.surfaces memoryOfSurface:surface bytes:bytes length:length device:device];
     if (memory == nil) {
         return nil;
@@ -881,7 +881,7 @@ static BOOL samplingOf(MTLPixelFormat format, struct Sampling *how)
 
 /// The texture unit puts a border's words through the texture's four swizzle fields like a pixel's channels, as Mesa has it for them (v3d_upload_sampler_state_variant() in v3dx_state.c
 /// changes red and blue for a texture of BGRA beforehand; v3dvx_device.c, encode_border_color(), says so of the fields that turn the channels of a V3D 7.1 round). So each word goes to the
-/// channel that the format's swizzle fetches it from; the program's own swizzle comes on top of that, as for a pixel. The range is the format's, as there. No picture of a V3D has shown it.
+/// channel that the format's swizzle fetches it from; the program's own swizzle comes on top of that, as for a pixel. The range is the format's, as there. It is untried on a V3D.
 void BroadcomV3D71BorderWords(MTLPixelFormat format, const uint32_t asked[4], uint32_t words[4])
 {
     struct Sampling how;
@@ -1795,7 +1795,7 @@ static BOOL unitTakes(const struct BroadcomV3D71Level *l, uint32_t pixelBytes, u
         && lines % pixelBytes == 0;
 }
 
-/// Whether the GPU has the rows already, or may be given them for this. A surface that is only sampled stays unmapped: WindowServer's took all of its addresses once (tools/space.m).
+/// Whether the GPU has the rows already, or may be given them for this. A surface that is only sampled stays unmapped: WindowServer's would take all of its addresses (tools/space.m).
 /// And before a copy the CPU's caches are written back for the whole of the program's memory: not for a small picture in a large piece.
 static BOOL unitReaches(BroadcomV3D71Texture *root, NSUInteger bytes)
 {
@@ -2265,7 +2265,7 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
     // Nobody has written the texture: zeros, and of a heap's whatever is there, as Metal says. No rows are read for that. (Not so if something at the same place of the heap was written since, or may have been before:
     // MoltenVK draws into a texture of three dimensions through one of several slices over the same memory.)
     // (By who wrote it, not by the changes alone: a pass that stores into the copy as well changes nothing for it, and when that copy is given back, as nobody has sampled it for five seconds,
-    // the next one is made here. A window at rest that Core Animation keeps as one picture was transparent from then on.)
+    // the next one is made here. A window at rest that Core Animation keeps as one picture would be transparent from then on.)
     const BOOL blank = why == kMadeFirst && canOweRows(root) && own->_runningCount == 0
         && atomic_load_explicit(&own->_writer, memory_order_relaxed) == kBroadcomV3D71Nobody && changes == 0 && !atomic_load(&own->_beside);
     const BOOL zeros = own->_zeros || root->_heap != nil;
@@ -2408,7 +2408,7 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
         return;
     }
     // A copy that lacked no more than parts still has the rest of the texture: strips beside the pass before this one, for instance. Without this the CPU
-    // copied all but the corner that two passes had drawn, 4 MB for each picture of macOS's login window.
+    // copies all but the corner that two passes have drawn, 4 MB for each picture of macOS's login window.
     if ([own lacksPartsOf:changes writes:none]) {
         [own hasPartsUpTo:width height:height level:l of:changes];
         os_unfair_lock_unlock(&own->_lock);
@@ -2654,8 +2654,8 @@ BOOL BroadcomV3D71GoesPastRows(void)
         && isWhole(self) && canOweRows(self) && _layout.blockWidth <= 1 && !hasStencilBlocks(&_layout) && compressed(_layout.format) == NULL;
 }
 
-// A program's picture went into the rows, from there into the copy when a kernel read it, and what the kernel wrote went into the rows and from there to the program: four copies of
-// each, two of them out of memory that no cache holds, and the rows of no use to anybody. In tests that filter photos on a Raspberry Pi 5 a third of the time was the CPU's copying.
+// Without this a program's picture goes into the rows, from there into the copy when a kernel reads it, and what the kernel writes into the rows and from there to the program: four copies
+// of each, two of them out of memory that no cache holds, and the rows of no use to anybody. In programs that filter photos a third of the time on a Raspberry Pi 5 is the CPU's copying then.
 - (BOOL)movePastRows:(MTLRegion)region level:(NSUInteger)level slice:(NSUInteger)slice lines:(const struct BroadcomV3D71Part *)lines cached:(BOOL)cached
            toTexture:(BOOL)toTexture by:(enum BroadcomV3D71Writer)writer
 {
@@ -2767,7 +2767,7 @@ BOOL BroadcomV3D71GoesPastRows(void)
         [own cpuBegins];
     }
     if (later) {
-        // a filter's steps: the next one reads the copy, and nobody ever asks for the rows. They were copied twice for each step, out of memory that no cache holds
+        // a filter's steps: the next one reads the copy, and nobody ever asks for the rows. They would be copied twice for each step, out of memory that no cache holds
     } else if (copy != nil && tree->level[0].tiling == kBroadcomV3D71Raster) {
         taken = moveElements(root, BroadcomV3D71IsCurved(_descriptor.pixelFormat), copy.contents, NO);
     } else if (copy != nil) {

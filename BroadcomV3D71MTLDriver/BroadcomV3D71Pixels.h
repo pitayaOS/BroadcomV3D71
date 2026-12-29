@@ -25,7 +25,7 @@ double BroadcomV3D71Curved(double light);
 void BroadcomV3D71MixCurved(uint8_t *pixels, const uint8_t *upper, const uint8_t *lower, NSUInteger count, NSUInteger channels);
 
 /// The half next to a number that is not below 0, and of two that are as near the greater: how an Apple M4 has a mean of RGB9E5 before it packs
-/// it. To the even one, as the processor makes halves, every third mean of the darkest colours was a step off.
+/// it. To the even one, as the processor makes halves, every third mean of the darkest colours would be a step off.
 double BroadcomV3D71HalfOfMean(double mean);
 
 /// Metal's own names for colours without an alpha in pixels as large as if they had one (MTLPixelFormatGetName). OpenGL ES makes its textures of three channels so. The bits left

@@ -117,7 +117,7 @@ id<MTLTexture> BroadcomV3D71OpenShared(BroadcomV3D71Device *device, MTLSharedTex
 /// Across and down, of a picture that the GPU samples or draws into (Mesa's v3d_limits.h: a frame of V3D 7.1's), and of a cube, which Mesa keeps at 4096
 enum { kBroadcomV3D71MostPixels = 7680, kBroadcomV3D71MostPixelsOfCube = 4096 };
 /// The same of a picture of four samples: 4096, and 7680 with V3DWIDEFOUR=1. Mesa has a frame of either kind at 7680 (v3dv_formats.c), and the texture unit reads the samples as a
-/// picture twice as wide and high, 15360, which is within its 16384. But no V3D has drawn such a pass for this driver yet, so it is not on by itself.
+/// picture twice as wide and high, 15360, which is within its 16384. But such a pass is untried on a V3D, so it is not on by itself.
 NSUInteger BroadcomV3D71MostPixelsOfFour(void);
 /// Across and down, of a flat picture of one sample that only functions read, sample and write: the texture unit goes up to 16384, says Mesa. It also says
 /// that the GPU hangs with the 15 levels that such a picture could have, and never gives it more than 13. So no job names a level after the 13th, which

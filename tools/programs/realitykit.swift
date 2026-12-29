@@ -38,7 +38,7 @@ import RealityKit
         frames += done ? 1 : 0
         longest = max(longest, Date().timeIntervalSince(began))
     }
-    // (the first one waits for its programs: 0.3 s alone, 2.3 s beside seven others of this, and once more than the 5 s that it had here)
+    // (the first one waits for its programs: 0.3 s alone, 2.3 s beside seven others of this, and it can be more than 5 s)
     print("the longest frame: \(longest) s")
     print(frames == 20 ? "through" : "wrong \(20 - frames) of 20 frames have no end")
 }

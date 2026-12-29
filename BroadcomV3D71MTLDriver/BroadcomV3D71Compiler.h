@@ -118,7 +118,7 @@ NSString *BroadcomV3D71WhyNoKernel(BroadcomV3D71Device *device, id<MTLFunction> 
 NSUInteger BroadcomV3D71KernelWidth(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *options);
 /// Whether who asks for a pipeline now, on this thread, is told that it cannot work: nil with a reason, as Metal has it. A program's own code is,
 /// and so are Safari's WebGL and WebGPU, behind which there is a page that looks for errors. macOS's other frameworks are not: they never see a
-/// nil on Apple's GPUs, and Metal Performance Shaders end the program there, as WindowServer ended.
+/// nil on Apple's GPUs, and Metal Performance Shaders end the program there, as WindowServer does.
 /// They get a pipeline whose work is left out, which the command buffer's error says. V3DLATE, for tools: 1 tells nobody, 0 everybody.
 BOOL BroadcomV3D71TellsCaller(void);
 /// Whether functions may call those of dynamic libraries: NO if the boot arguments say v3dlibraries=0. V3DLIBRARIES, for tools: 1 or 0

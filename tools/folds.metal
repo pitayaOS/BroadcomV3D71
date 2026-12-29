@@ -4,7 +4,7 @@
 //
 //  folds.metal
 //
-//  Copies that a SIMD group makes together, for tools/folds.m. Metal's own library no longer has them, and its compiler takes no names like theirs: tools/folds.sh gives
+//  Copies that a SIMD group makes together, for tools/folds.m. Metal's own library does not have them, and its compiler takes no names like theirs: tools/folds.sh gives
 //  the four functions here the names that macOS's functions call.
 //
 

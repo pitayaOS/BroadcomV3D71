@@ -79,7 +79,7 @@ static int64_t memoryLeft(void)
 {
     usleep(1100000);
     int64_t given = number(@"V3DMappedMemory");
-    given = given >= 0 ? given : number(@"Alloc system memory"); // the same, of an older kext
+    given = given >= 0 ? given : number(@"Alloc system memory"); // the same, of a kext without that number
     return given >= 0 ? (1ll << 40) - given : -1;
 }
 
@@ -279,7 +279,7 @@ static void givenBack(void)
             id<MTLTexture> picture = i % 3 < 2 ? over((void *)at, i % 3, nil) : nil, target = nil;
             id<MTLBuffer> source = nil;
             id<MTLCommandBuffer> commands = nil;
-            if (picture == nil) { // a copy, as one that ended WindowServer
+            if (picture == nil) { // a copy, which can end WindowServer if its source is gone
                 source = [device newBufferWithBytesNoCopy:(void *)at length:kPiece options:MTLResourceStorageModeShared deallocator:nil];
                 target = [device newTextureWithDescriptor:described(MTLPixelFormatBGRA8Unorm, kSide)];
                 commands = [queue commandBuffer];

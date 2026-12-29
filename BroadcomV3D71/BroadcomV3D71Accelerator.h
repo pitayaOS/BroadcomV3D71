@@ -15,13 +15,16 @@
 //  The GPU's clock is the firmware's, which the platform expert asks for every driver. Without a node /arm-io/firmware (QEMU) there is
 //  none, and the clock is taken to run.
 //
-//  Boot arguments, beside those in Documents/Using.md:
+//  A start without any argument is the everyday one: every program gets the GPU, WindowServer too. For the kernel, which has to know before WindowServer
+//  starts whether that can draw with a GPU, the property GPUDrawsWindowServer of this service says so, from before it is registered: see tellWhetherItDraws().
+//
+//  Boot arguments, for tests, beside those in Documents/Using.md:
 //    v3dscreen=<ms>  after the self-test, draw its triangle on the firmware's screen, again and again for that long
 //    v3dwatch=<us>   how long a thread looks for the end of its job before it sleeps: 30 without it, 0 for not at all
 //    v3dwakes=1      the interrupt's handler wakes the thread that waits for the GPU itself, and not the work loop's thread for it
 //    v3dbusy=<n>     for tests: the firmware does not answer the first <n> questions about the clock. 1 to 4: the start works at a later try;
 //                    more: the GPU does not start
-//    v3downer=0      the kext makes the memory of all buffers, as before kBroadcomV3D71TakesOwnMemory: it counts for no program
+//    v3downer=0      the kext makes the memory of all buffers, as without kBroadcomV3D71TakesOwnMemory: it counts for no program
 //    v3dcheck=1      after the self-test, ask the GPU two questions (V3DSelfTest::probe) and write the answers to the log
 //    v3dstates=1     after the self-test, measure how the GPU's memory unit forgets and how long small jobs take while others keep the memory busy (V3DMeasure): some seconds
 //    v3dstates=2     and what no document says of resets: three of them, one after a job that hangs, and two bad accesses to a page of ours. For tests alone
@@ -151,6 +154,7 @@ private:
     bool allocateTables();
     void publish();
     void choosePlugin();
+    void tellWhetherItDraws();
     static void lookForPlugin(void *of, wait_result_t);
     bool runSelfTest();
     void askTheGPU();
@@ -226,6 +230,8 @@ private:
     bool _logsAll = false; // v3dlog=2: does not change after start()
     bool _takesOwn = false; // programs may make a buffer's memory themselves: does not change after start()
     bool _opensGL = false; // programs may draw with OpenGL: does not change after start()
+    bool _forWindowServer = false; // it may open the GPU: does not change after start()
+    bool _draws = false; // what kDrawsWindowServer says, atomic
     V3DWindows _windows;
     /// Apple's service for IOSurfaces, found when it is first needed: this one may start before it.
     IOSurfaceRoot *surfaces();

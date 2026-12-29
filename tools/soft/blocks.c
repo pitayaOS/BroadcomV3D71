@@ -172,7 +172,7 @@ static float eac(const uint8_t *b, unsigned x, unsigned y, bool eleven, bool sig
 
 /* ---- ASTC of ordinary range (chapter 23): a grid of weights, and one to four pairs of colours. The digits, the colours and the parts are read by the driver's functions; what is put together of them
  * is here, as ordinary range has its own rules: with sRGB's curve only 8 bits count and the two colours are widened otherwise, and what is wrong is magenta. That a colour of high range spoils the pixels
- * of its own part alone is how this Mac's GPU has it; nobody has seen it of a V3D */
+ * of its own part alone is how this Mac's GPU has it; of a V3D it is not known */
 struct mode { unsigned range, wide, high, two; };
 static bool mode_of(unsigned m, struct mode *to)
 {

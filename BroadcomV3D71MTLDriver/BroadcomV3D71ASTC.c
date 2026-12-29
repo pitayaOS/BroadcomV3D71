@@ -6,7 +6,7 @@
 //  BroadcomV3D71MTLDriver
 //
 //  ASTC of high range, pictures of two dimensions: V3D's texture unit reads the blocks of low range alone, so the copy for sampling has these as 16-bit floats.
-//  Written from the description of the format in the Khronos Data Format Specification 1.3, chapter 23, and compared with an Apple M4 by random blocks (tools/calls.m,
+//  Written from the description of the format in the Khronos Data Format Specification 1.3, chapter 23; what random blocks come to on an Apple M4 is the measure (tools/calls.m,
 //  "highrange"). In brackets are that text's names for the parts of a block, and its sections as OpenGL's KHR_texture_compression_astc_hdr numbers them (C.2...).
 //
 //  A block has a small grid of weights, one or two for each point, and pairs of colours, one for each of up to four parts of the block. Both are whole numbers

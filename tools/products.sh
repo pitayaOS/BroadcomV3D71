@@ -4,7 +4,7 @@
 #
 # products.sh <soft.dylib> [every]: products of matrices by kernels of many forms (tools/products.py), with our plug-in and the V3D in software, beside this Mac's GPU, byte for byte; and what
 # 16 threads execute for it: instructions, lookups, lines of 64 bytes that the lookups need, and switches of thread, each of which waits for lookups. Their sum as clocks of a slice, as
-# measured for kernels with barriers (tools/waits.m), may not grow: LIMIT (11000; it was 10,553 for a fifth of them and 10,672 for all). [every]: only each so-manieth kernel, 5 by default (a minute); 1: all 1368. KEEP=<file>: a line for each
+# measured for kernels with barriers (tools/waits.m), may not grow: LIMIT (11000; it is 10,553 for a fifth of them and 10,672 for all). [every]: only each so-manieth kernel, 5 by default (a minute); 1: all 1368. KEEP=<file>: a line for each
 # kernel, to compare two versions with tools/products-beside.py. V3DBUNDLE, V3DALLOW: another plug-in, other switches.
 set -u; cd "$(dirname "$0")/.." || exit 1
 soft="${1:-build/soft/soft.dylib}"; case "$soft" in /*) ;; *) soft="$PWD/$soft";; esac

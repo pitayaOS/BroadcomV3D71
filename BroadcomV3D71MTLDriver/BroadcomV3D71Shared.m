@@ -7,8 +7,8 @@
 //
 //  Textures that a program hands to another one (-newSharedTextureWithDescriptor:, and a MTLSharedTextureHandle that goes over XPC). Metal's handle holds a
 //  surface: IOSurface brings its memory into the other program. So a texture's memory, laid out as any other's, is a surface here that has no picture of its
-//  own, only bytes, and says in the properties that it was made with which texture it is, by the names that Apple's GPUs use for them (seen on macOS 27.2,
-//  with IOSurfaceCopyAllValues). Metal finds the device by one of them.
+//  own, only bytes, and says in the properties that it was made with which texture it is, by the names that Apple's GPUs use for them (macOS 27.2,
+//  by IOSurfaceCopyAllValues). Metal finds the device by one of them.
 //
 
 #import "BroadcomV3D71Device.h"

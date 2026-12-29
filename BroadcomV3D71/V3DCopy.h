@@ -22,9 +22,9 @@ struct V3DCopy {
     };
 
     static constexpr uint32_t kMostSize = 16384 - 1; // pixels each way: 14 bits
-    /// Microseconds: as long as other jobs may take. 85 MB should take 15 ms, but beside programs that keep the memory busy a job was seen to take 27
+    /// Microseconds: as long as other jobs may take. 85 MB should take 15 ms, but beside programs that keep the memory busy a job can take 27
     /// times as long, and a slow copy must not be taken for one that hangs. A unit that hangs costs this once, as it is not used again. (Not covered: three
-    /// cores that read small blocks from all over memory made a drawing 180 times as long, V3DGPU.cpp; a copy like that would be 2.7 s.)
+    /// cores that read small blocks from all over memory make a drawing 180 times as long, V3DGPU.cpp; a copy like that would be 2.7 s.)
     static constexpr uint32_t kLimit = 2000000;
 
     uint64_t from, fromBytes, to, toBytes; // both ends, from the first byte that is touched

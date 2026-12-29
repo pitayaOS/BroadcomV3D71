@@ -29,7 +29,7 @@ The kernel extension goes into the kernel collection, the plug-in into `/Library
 
 ## Security
 
-The kernel extension runs inside the kernel, and the plug-in inside every program that uses Metal. Two of the extension's classes have names that Apple's sandbox rules allow; see [Using.md](Documents/Using.md#two-names-that-macos-looks-for). 3D in web pages needs a folder on macOS's system volume, and for that a system without the seal and the protection of that volume: macOS then does not notice changed system files. See [SystemVolume.md](Documents/SystemVolume.md).
+The kernel extension runs inside the kernel: a mistake in it can stop the machine or damage data. The plug-in runs inside every program that uses Metal and has that program's rights, so its folder must belong to root. Both are signed ad hoc, without a developer's identity, and the system has to accept such code. Two of the extension's classes have names from Apple's own driver, so sandboxed services of macOS that may open Apple's GPU driver can open this one too; see [Using.md](Documents/Using.md#two-names-that-macos-looks-for). 3D in web pages needs a folder on macOS's system volume, and for that a system without the seal and the protection of that volume: macOS then does not notice changed system files. See [SystemVolume.md](Documents/SystemVolume.md).
 
 ## Licence
 

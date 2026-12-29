@@ -9,7 +9,7 @@
 //  kext has to take them back when the program ends. Copies of this program do that, and the kext must have as much memory out as before.
 //
 //  v3dmem --one-page: one page of memory at 65,536 addresses, handed over in one call, which must be refused (V3DWirings.h). ONLY for a kext that has
-//  that: with an older one the kernel panics.
+//  that: with one that has not the kernel panics.
 //
 
 #include <spawn.h>
@@ -600,7 +600,7 @@ int main(int argc, const char *argv[])
     }
 
     step("let four copies of this program end without giving back");
-    const CFStringRef given = number(service, CFSTR("V3DMappedMemory")) >= 0 ? CFSTR("V3DMappedMemory") : CFSTR("Alloc system memory"); // an older kext
+    const CFStringRef given = number(service, CFSTR("V3DMappedMemory")) >= 0 ? CFSTR("V3DMappedMemory") : CFSTR("Alloc system memory"); // a kext without the first
     const int64_t before = number(service, given), programs = number(service, CFSTR("V3DPrograms"));
     extern char **environ;
     for (int i = 0; i < kCopies; i++) {
