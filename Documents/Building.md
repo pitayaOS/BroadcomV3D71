@@ -7,11 +7,11 @@ Raspberry Pi, except the tests that say so.
 
 | What | Version | What for |
 |---|---|---|
-| A Mac with Apple silicon | macOS 27.2.1 is what the driver is built on now | The scripts expect Homebrew in `/opt/homebrew` |
-| Xcode | 27.3 is used now | Kernel extension and plug-in, for macOS 26.5 |
+| A Mac with Apple silicon | macOS 27.2 | The scripts expect Homebrew in `/opt/homebrew` |
+| Xcode | 27.3; others may work | Kernel extension and plug-in, for macOS 26.5 |
 | Xcode's Metal toolchain | the one of that Xcode: `xcodebuild -downloadComponent MetalToolchain` | Shaders of the tools and tests |
 | Homebrew: `uv`, `meson`, `ninja`, `cmake`, `pkgconf` | current ones | Building Mesa and LLVM |
-| Homebrew: `llvm` | 23 is used now | Only for `build/airc`, a tool for developers; `LLVM=none` leaves it out |
+| Homebrew: `llvm` | 23 | Only for `build/airc`, a tool for developers; `LLVM=none` leaves it out |
 | Homebrew: `qemu` | a current one | Only for the tests with QEMU |
 | Mesa | 26.3.2, fetched by `tools/shaders.sh` | The compiler behind the shader compiler |
 | LLVM's source | 23.1.7, fetched by `tools/llvm.sh` | Reads Metal's compiled shaders |
@@ -22,9 +22,9 @@ from PyPI, in the versions that it names but without such a check. `build/mesa` 
 These are **not in this repository**, and some steps need them:
 
 - **`../Shared`**, a folder beside this one with tools common to several Raspberry Pi drivers: the check for instructions that the Pi's processor
-  lacks, the making of kernel collections, and the script that starts QEMU. It is not public yet.
+  lacks, the making of kernel collections, and the script that starts QEMU. It is not public.
 - **[The changed XNU kernel](https://github.com/pitayaOS/xnu)** and the rest of the system that starts macOS on the Pi, from which `../Shared` takes its kernel.
-  The [device tree](https://github.com/pitayaOS/DeviceTrees) is public too, the loader not yet.
+  [planckBoot](https://github.com/pitayaOS/planckBoot) is the loader, and the [device trees](https://github.com/pitayaOS/DeviceTrees) are public too.
 - **Apple's Kernel Debug Kit for macOS 26.5, build 25F71**, from Apple's developer site. The kernel collection takes Apple's own kernel
   extensions from it.
 
@@ -36,7 +36,7 @@ Keep this order. Only the last step stands alone. Mesa and LLVM have to be built
 
 | Step | Makes | Notes |
 |---|---|---|
-| `tools/shaders.sh` | Mesa in `build/mesa`, and `BroadcomV3D71/V3DPrograms.cpp` and `V3DScenes.cpp` | Both files are in git, and the script writes them anew. If you do not want to change the GPU programs in the kernel extension, undo that: `git checkout BroadcomV3D71/V3DPrograms.cpp BroadcomV3D71/V3DScenes.cpp`. With the compiler of the same commit they come out the same |
+| `tools/shaders.sh` | Mesa in `build/mesa`, and `BroadcomV3D71/V3DPrograms.cpp` and `V3DScenes.cpp` | Both files are in git, and the script writes them again. If you do not want to change the GPU programs in the kernel extension, undo that: `git checkout BroadcomV3D71/V3DPrograms.cpp BroadcomV3D71/V3DScenes.cpp`. With the compiler of the same commit they come out the same |
 | `tools/llvm.sh` | LLVM's reader of bitcode as static libraries, in `build/llvm/out/lib` | |
 | `tools/mesa-plugin.sh` | Mesa's compiler as static libraries for the plug-in, in `build/mesa/plugin` | |
 | `tools/compiler.sh` | The shader compiler: `build/compiler/libBroadcomV3D71Compiler.dylib`, and the developers' tool `build/airc` | `LLVM=none tools/compiler.sh` works without Homebrew's LLVM and leaves `build/airc` out |
@@ -55,7 +55,7 @@ If `compiler/mesa.patch` has changed since Mesa was built, the scripts stop and 
 `tools/shaders.sh`.
 
 `tools/build-kext.sh` ends by searching the result for instructions that the Pi's kernel cannot run. That check is in `../Shared`. Without that folder the
-script says that it was left out.
+script says that it was left out. You can pass over that as long as you have not changed the build settings.
 
 You can also open `BroadcomV3D71.xcodeproj`; choose your own team for signing there. It has a target for the kernel extension and one for the plug-in. The plug-in from Xcode has no shader
 compiler in it, so use the script for one that draws.
@@ -71,6 +71,8 @@ the Kernel Debug Kit. A collection for all of macOS also needs drivers for stora
 `build/BroadcomV3D71.kext` there, together with `com.apple.iokit.IOGraphicsFamily` and `com.apple.iokit.IOSurface`, on which it depends.
 
 The GPU's node, `board/v3d.dtsi`, has to be under `arm-io` in the device tree.
+
+A kernel collection contains Apple's code: do not publish one.
 
 ## Ready-made programs (optional)
 
@@ -97,7 +99,7 @@ Run at least the first three.
 `tools/series.sh` is long and heavy: it runs three steps at a time and allows each up to 24 GB of memory (`ALLGB` changes that). Many steps draw or
 calculate the same thing twice, on this Mac's own GPU and on a V3D simulated in software, and compare. It prints a line for each step, and the logs are in
 `build/logs/series`. `ONLY="calls textures" bash tools/series.sh` runs these steps alone. The
-differences that `tools/soft/known.txt` allows are those of an Apple M4 Max with macOS 27.2: on another Mac the step `soft` may name others. Steps that need SDL 3 or an Electron app (`ELECTRON=<app>`) are skipped if there is none.
+differences that `tools/soft/known.txt` allows are those of one Apple GPU: on another Mac the step `soft` may name others. Steps that need SDL 3 or an Electron app (`ELECTRON=<app>`) are skipped if there is none.
 
 Single parts of it that are useful alone:
 

@@ -1,0 +1,47 @@
+# Limits
+
+What the driver cannot do, or does not do well. Most of what it lacks is refused with an error, of the pipeline or of the command buffer.
+
+## Speed
+
+- A large window that is dragged on a screen of 3840 x 2160 does not move smoothly: the GPU needs longer for it than one refresh of the screen.
+- On such a screen a film of 3840 x 2160 in 10 bits shows 22 to 23 of its 30 pictures a second. A film of 1920 x 1080 shows all of its 30.
+- A program can be slow when it uses a shader for the first time, as it is compiled then.
+- One job at a time runs on the GPU. The window server's jobs come first, but a job that has begun is not interrupted.
+- The GPU's clock always runs at the highest rate that the firmware allows.
+
+## Metal
+
+- The device is a Metal 2 device, with parts of Metal 3 and 4. A program that asks whether this is a Metal 3 or Metal 4 GPU hears no, and may then draw or calculate in another way.
+- The families that the device does name, up to Mac2 and Apple3, promise more than it has, for example drawing into textures of 16384 pixels a side. A program that goes by the family alone can fail. One that asks for the single feature gets a truthful answer.
+- Ray tracing, tensors and Metal 4's own objects are missing. The chip has no unit for ray tracing.
+- A shader that cannot be translated is refused with an error, in programs as in macOS's own frameworks, and what it draws or calculates is missing. Of the functions in macOS's own libraries these are about 6 of 100.
+- The largest textures, in pixels a side: 7680 to draw into, 16384 if they are flat and only shaders use them, 4096 for cubes and for several samples a pixel.
+- There is no `Depth24Unorm_Stencil8`.
+- A pixel has 1, 2 or 4 samples.
+- A shader can use 32 textures and 16 samplers at once. One with more is refused. Argument buffers are tier 1.
+- A buffer has at most 1 GiB. The device recommends a third of the machine's memory to a program, 2 GiB at most.
+- A compute pipeline allows 256 threads a threadgroup, or up to 1,024 if the function or the program asks for more. SIMD groups have 32 threads in kernels that use them, and 16 in other shaders.
+- Metal's shader validation has no effect, and no error says so.
+- BC4 to BC7, ASTC of high range and PVRTC textures are unpacked by the processor.
+- Large apps and games may not work, or not work rightly.
+
+## Experimental
+
+These may draw or calculate wrongly, or fail:
+
+- Tessellation, mesh shaders and function pointers
+- Dynamic libraries, and lists of commands (indirect command buffers)
+- OpenGL ES, for iPhone and iPad apps
+
+## Switched off
+
+- Tile shaders. The start argument `v3dapple4=1` switches them on, as an experiment: for one sample a pixel, and only if each thread keeps to its own pixel.
+- Copies by the GPU's copy unit. Leave them off: if one fails it may write to memory that is not its own.
+
+## macOS
+
+- The driver is for macOS 26.5 (build 25F71). Do not update macOS on the Pi: whether the driver works afterwards is not known.
+- After an update the second copy of the plug-in is expected to be gone, and 3D in web pages with it; see [SystemVolume.md](SystemVolume.md).
+- The driver does not handle sleep and wake: do not let the Pi sleep.
+- The kernel extension cannot be loaded together with Apple's `IOGPUFamily`.

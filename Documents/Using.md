@@ -1,7 +1,7 @@
 # Using the driver
 
 This is for a Raspberry Pi 5 on which macOS 26.5 already starts. The [README](../README.md) says what that takes. [Building.md](Building.md) says how
-the driver is made. The README says on which Pi this state has run.
+the driver is made. [Limits.md](Limits.md) says what it cannot do.
 
 ## Installing
 
@@ -32,28 +32,11 @@ folder (`getconf DARWIN_USER_CACHE_DIR`), which is cleaned up at 128 MB.
 | | |
 |---|---|
 | Metal families | Common1, Common2, Mac1, Mac2, and Apple1 to Apple3 |
-| Also | Mesh shaders and function pointers, seen on a V3D 7.1.10 under Linux. Dynamic libraries, and lists of commands (indirect command buffers) written by the processor or by shaders, in small tests on a V3D 7.1.7 |
+| Experimental | Tessellation, mesh shaders and function pointers. Dynamic libraries, and lists of commands (indirect command buffers) written by the processor or by shaders |
 | Texture formats | The GPU reads BC1 to BC3 and ordinary ASTC. BC4 to BC7, ASTC of high range and PVRTC are unpacked by the processor |
-| OpenGL, OpenGL ES, OpenCL | Through Apple's own renderers, which use Metal. OpenGL ES, for iPhone and iPad apps, in software only |
+| OpenGL, OpenGL ES, OpenCL | Through Apple's own renderers, which use Metal. OpenGL ES, for iPhone and iPad apps, is experimental |
 
-An earlier build passed 16,340 of 17,025 chosen cases of Vulkan's conformance tests through MoltenVK, on a V3D 7.1.10. A Mac with an M1 passed 16,490.
-
-## Limits
-
-- **Textures**: 7680 pixels a side to draw into, 16384 for flat ones that only shaders use, 4096 with several samples a pixel, and 4096 for cubes. There is no
-  `Depth24Unorm_Stencil8`.
-- **Samples a pixel**: 1, 2 or 4.
-- **Memory**: a buffer has at most 1 GiB. The device recommends a third of the machine's memory to a program, 2 GiB at most.
-- **Compute**: a pipeline says 256 threads a threadgroup, unless the function or the program names more, up to 1,024. SIMD groups have 32 threads in kernels that
-  use them, and 16 in other shaders.
-- **Textures in a shader**: 32 at once, and 16 samplers. A shader with more is refused. Argument buffers are tier 1.
-- **Metal 2, with parts of Metal 3 and 4**: a program that asks whether this is a Metal 3 or Metal 4 GPU hears no, and may then draw or calculate in another way. System Information shows "Metal 2".
-- **Missing**: ray tracing, tensors, Metal 4's own objects, and Metal's shader validation, which has no effect.
-- **Tile shaders** work for one sample a pixel as long as each thread keeps to its own pixel. They have not been seen on a real V3D, so the device does not
-  offer them.
-- **One job at a time** runs on the GPU. The window server's jobs come first, but a job that has begun is not interrupted.
-
-What the driver lacks is meant to be refused with an error, of the pipeline or of the command buffer.
+Vulkan works through MoltenVK, but not all of it.
 
 ## Two names that macOS looks for
 
@@ -63,7 +46,7 @@ are empty but for the name.
 | Class | What it is for | Without it |
 |---|---|---|
 | `IOGPUDeviceUserClient` | Activity Monitor finds each program's GPU time by this name | Activity Monitor shows no GPU time for single programs |
-| `AGXDeviceUserClient` | The sandbox rules of some of macOS's own services, among them ones that decode pictures for other programs, let them open a GPU by this name alone | By the rules those services would use the processor. It was not seen: in a start in QEMU without the class the sign-on window and the service that decodes films still got the GPU, and the desktop, apps and Safari drew before it was there |
+| `AGXDeviceUserClient` | The sandbox rules of some of macOS's own services, among them ones that decode pictures for other programs, let them open a GPU by this name alone | By the rules those services may have to use the processor |
 
 What goes with it: these rules were written for Apple's own driver, and by the names they let this one through as well, for `IOGPUDeviceUserClient` those of a few more services. No rule is
 changed and no protection is switched off. Neither name can be in the kernel twice, so the extension does not go together with Apple's `IOGPUFamily`.
@@ -78,13 +61,20 @@ They go into the machine's boot arguments; `sysctl kern.bootargs` shows those in
 | `v3dclients=Name,Name` | not set | Only these programs and the test tools, whatever `v3dmetal` says |
 | `v3dgl=0` | 1 | OpenGL and OpenCL use the processor, and there is no OpenGL ES |
 | `v3dfamilies=0` | on | Programs are told of Common1 only, and of no tessellation |
-| `v3dapple4=1` | off | Offers Apple4 and tile shaders too |
+| `v3dapple4=1` | off | Experimental: offers Apple4 and tile shaders too, see [Limits.md](Limits.md#switched-off) |
 | `v3dmeshes=0`, `v3dtables=0`, `v3dlists=0`, `v3dlibraries=0` | on | Take away mesh shaders, function pointers, lists written by shaders, dynamic libraries |
-| `v3dscreen=<ms>` | off | After the self-test, a triangle is drawn on the screen for that long: the simplest way to see that the GPU draws |
-| `v3dmoves=1` | off | **Leave it off.** The GPU's copy unit copies large pictures. Never tried on a Pi: if it fails it may write to memory that is not its own |
+| `v3dscreen=<ms>` | off | After the self-test, [a triangle](../docs/triangle.png) is drawn on the screen for that long: the simplest way to see that the GPU draws |
+| `v3dmoves=1` | off | **Leave it off.** The GPU's copy unit copies large pictures. If it fails it may write to memory that is not its own |
+| `v3djoined=0` | on | Drawings that go into one picture one after the other are separate jobs of the GPU, and not one |
+| `v3dwaits=0` | on | A drawing is not put off to be joined with later ones if something between them reads the picture |
+| `v3dcopied=0` | on | The copy of a picture from which the GPU samples is always written, and not only if somebody samples it |
+| `v3dframe=0` | on | A job always covers the whole picture, also if its drawings end before the picture does |
+| `v3dknown=0` | on | No second shader is made for numbers that stay the same from picture to picture, such as a film's colour curves |
 | `v3dlog=1`, `2` | 0 | Copies what the plug-in reports to the kernel's log: 1 what is refused or failed, 2 every line. A kernel extension built with `release` copies nothing |
 | `pilog=1` or `log-v3d=1` | all lines | The kernel extension logs only errors and two lines at the start. Only if it was built beside `../Shared` |
 | `wsmetal=1` | 0 | An argument of the changed kernel that the driver reads too: the window server stays as Apple made it, and cannot do without a GPU |
+
+The five from `v3djoined=0` to `v3dknown=0` each turn off one way of sparing the GPU work. They make drawing slower, and help to find out which part is to blame if something looks wrong.
 
 More arguments, for finding faults and measuring, are explained in `BroadcomV3D71/BroadcomV3D71Accelerator.h`, at `BroadcomV3D71Allowed()` in
 `BroadcomV3D71MTLDriver/BroadcomV3D71Compiler.m`, and where the plug-in reads them (search it for `"v3d`). Two of them, `v3dasked=1` and `v3dfailed=1`, write
@@ -92,7 +82,7 @@ shaders of macOS and of programs into the user's cache folder: use them only on 
 
 `v3dperf=1`, or `V3DPERF=1` for a single program, writes into the system's log what the time goes to. While it is on, whoever makes the file `/var/tmp/v3dpicture` also gets lines about how
 the next pictures were drawn, with the names that programs gave their textures and shader functions, but not what the pictures show. Read such a log before you pass it on. With `v3dperf=2` the lines go to the kernel's log
-too, and there they hold up the drawing if the kernel writes its log to a serial line.
+too. If the kernel writes its log to a serial line, drawing then stops for 0.1 to 0.2 s every five seconds.
 
 ## Measuring
 
@@ -125,7 +115,7 @@ log show --last 10m --predicate 'eventMessage CONTAINS "BroadcomV3D71"'
 ## When the GPU fails
 
 The GPU first sorts a drawing's triangles into tiles, then colours the tiles. A drawing is ended if one of these halves stands still for two seconds or
-takes more than six. A compute job may take two seconds. Then the GPU is reset. A program that exceeds this again and again gets less time, down to an
+takes more than six. A drawing that was joined with others can hold the GPU up for twice that time. A compute job may take two seconds. Then the GPU is reset. A program that exceeds this again and again gets less time, down to an
 eighth of it, until it has behaved for a while.
 `ioreg -l -w0 -rc BroadcomV3D71Accelerator` shows the numbers, most of them under `PerformanceStatistics`.
 
@@ -133,7 +123,7 @@ eighth of it, until it has behaved for a while.
 |---|---|---|
 | A job fails and the GPU comes back | One picture of one program is wrong or missing | `V3DFailedJobs` and `recoveryCount` go up; log: `a drawing of <program> failed while ...` |
 | A program hangs the GPU again and again | That program is slow or stops drawing, others stutter | The same |
-| The self-test at the start fails twice | Without `wsmetal=1` the processor draws, slowly. With it the screen is black with a pointer, and the machine still runs. Both were seen in QEMU | `V3DSelfTest` No; log: `self-test failed at ...` |
+| The self-test at the start fails twice | Without `wsmetal=1` the processor draws, slowly. With it the screen is black with a pointer, and the machine still runs. | `V3DSelfTest` No; log: `self-test failed at ...` |
 | The GPU does not start in five tries | With `wsmetal=1` the same is expected. Without it there is no GPU, and the processor draws | log: `the GPU does not start` |
 | The GPU does not come back from a reset | Pictures stop changing, and programs are told that the device is gone. The driver tries again after 1 s, 2 s, 4 s, up to 64 s | `V3DWorks` 0, `V3DFailedResets` and `V3DRefusedJobs` go up; log: `the GPU does not come back from a reset`, later perhaps `the GPU is back` |
 | An interrupt stays on without a reason | Nothing, or a little less speed: the driver asks the GPU itself | `V3DInterruptLineUp` 1; log: `the interrupt line stays up` |

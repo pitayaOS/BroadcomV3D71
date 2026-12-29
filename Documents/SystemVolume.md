@@ -29,6 +29,7 @@ most programs have wider rules and are not concerned.
 
 The copy changes none of Apple's rules and switches no protection off. It is put in a place that the rules allow for graphics drivers. It is one folder; no file
 of Apple's is changed or replaced. But the system's volume has to be one that can be written to, which it is not on a Mac as sold: see "Putting it there".
+On such a system macOS does not notice changed system files. How to set one up is not described here.
 
 ## Which of the two is used
 
@@ -49,18 +50,18 @@ replaces both, or takes the second away first.
 ## Putting it there
 
 macOS has to start from the system's volume itself and not from a sealed snapshot: `mount` then shows `/dev/diskNsM on /` with no `@` and no `sealed`. The
-system's protection also has to let its volume be mounted for writing. Both were so on the systems tried. On a Mac as sold neither is so, and these steps are not for one.
+system's protection also has to let its volume be mounted for writing. On a Mac as sold neither is so, and these steps are not for one.
 
-**A. From another Mac**, with the disk attached and its System volume mounted for writing at `$V` (tried on a disk image):
+**A. From another Mac**, with the disk attached and its System volume mounted for writing at `$V`:
 
 ```sh
 ditto BroadcomV3D71MTLDriver.bundle "$V/System/Library/Extensions/BroadcomV3D71MTLSystem.bundle"
 sync; diskutil unmount "$V"
 ```
 
-If that volume is mounted without owners, the files belong to nobody. That was enough in QEMU; `root:wheel` is better.
+If that volume is mounted without owners, the files belong to nobody. That can be enough; `root:wheel` is better.
 
-**B. On the running macOS**, as root (tried in QEMU and on a Pi):
+**B. On the running macOS**, as root:
 
 ```sh
 mount -uw /
@@ -95,19 +96,5 @@ Then restart at once; the first copy is used again. Until the restart, programs 
 
 ## Updates of macOS
 
-An update replaces the system's volume, so the second copy should be gone afterwards, while `/Library` stays. **No update has been tried.** The kernel
+Do not update macOS on the Pi: whether the driver works afterwards is not known. An update is expected to replace the system's volume, so that the second copy is gone, while `/Library` stays. The kernel
 extension then finds no second copy and keeps the first name: the desktop should come up, and 3D in web pages is missing until the copy is put back.
-
-## What has been tried
-
-With macOS 26.5. On the Pi with an earlier build of the driver than this one.
-
-| | |
-|---|---|
-| Metal and the window server take the plug-in from `/System/Library/Extensions`, with none in `/Library/GPUBundles` | In QEMU |
-| The kernel extension chooses between the two names | In QEMU and on a Pi |
-| Safari draws a page with WebGL, one with WebGL 2, and one with WebGPU that also computes | On a Pi (V3D 7.1.10), and the pixels read back are right |
-| Programs that were compiled in WebKit's process are kept for the next start | In QEMU, and under macOS 26.5's rules on a Mac (`tools/webkit-rules.sh`) |
-| Putting it there by way B, and the restart after it | In QEMU and on a Pi |
-| Taking it away, and the restart after it | In QEMU and on a Pi |
-| An update of macOS | **Not tried** |

@@ -2,7 +2,7 @@
 
 The driver is under the [Apache License 2.0](LICENSE), but for the parts named here.
 
-What the driver knows about the hardware comes from the sources below and from measurements on two Raspberry Pi 5, with a V3D 7.1.7 and a V3D 7.1.10. Some values, limits and ideas first came from an earlier driver for this board. The values were then measured on those two chips, as far as [SOURCES.md](Documents/SOURCES.md) says.
+What the driver knows about the hardware comes from the sources below and from measurements on a V3D 7.1.7 and a V3D 7.1.10. Some values, limits and ideas are from another driver for this board; the values are measured on those two chips as far as [SOURCES.md](Documents/SOURCES.md) says.
 
 ## Mesa
 
