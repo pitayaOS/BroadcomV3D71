@@ -80,12 +80,15 @@ into the machine's boot arguments; `sysctl kern.bootargs` shows those in force.
 The five from `v3djoined=0` to `v3dknown=0` each turn off one way of sparing the GPU work. They make drawing slower, and help to find out which part is to blame if something looks wrong.
 
 More arguments, for finding faults and measuring, are explained in `BroadcomV3D71/BroadcomV3D71Accelerator.h`, at `BroadcomV3D71Allowed()` in
-`BroadcomV3D71MTLDriver/BroadcomV3D71Compiler.m`, and where the plug-in reads them (search it for `"v3d`). Two of them, `v3dasked=1` and `v3dfailed=1`, write
-shaders of macOS and of programs into the user's cache folder: use them only on your own machine, and pass nothing of that on.
+`BroadcomV3D71MTLDriver/BroadcomV3D71Compiler.m`, and where the plug-in reads them (search it for `"v3d`). Two of them write files into the user's cache folder. `v3dasked=1` writes shaders
+of macOS and of programs. `v3dfailed=1` writes shaders that do not compile or that are linked to others, and what the first 16 drawing jobs that failed in a program worked with, which can
+include parts of pictures from the screen. Use them only on your own machine, and pass nothing of that on.
 
 `v3dperf=1`, or `V3DPERF=1` for a single program, writes into the system's log what the time goes to. While it is on, whoever makes the file `/var/tmp/v3dpicture` also gets lines about how
-the next pictures were drawn, with the names that programs gave their textures and shader functions, but not what the pictures show. Read such a log before you pass it on. With `v3dperf=2` the lines go to the kernel's log
-too. If the kernel writes its log to a serial line, drawing then stops for 0.1 to 0.2 s every five seconds.
+the next pictures were drawn, with the names that programs gave their textures and shader functions, but not what the pictures show. Read such a log before you pass it on. If the file's text
+is `<pictures> <passes> jobs`, for example `1 3 jobs`, what the GPU was given for these pictures (those with at least so many passes) is written as well: its command lists, shaders, vertices
+and other buffers, as files in the folder `told` beside the kept shaders. The textures are left out, but the buffers can still include parts of pictures, so pass these files on to nobody.
+With `v3dperf=2` the lines go to the kernel's log too. If the kernel writes its log to a serial line, drawing then stops for 0.1 to 0.2 s every five seconds.
 
 ## Measuring
 
