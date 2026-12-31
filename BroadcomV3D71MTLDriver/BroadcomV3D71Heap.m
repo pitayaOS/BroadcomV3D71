@@ -7,6 +7,7 @@
 //
 
 #import "BroadcomV3D71Heap.h"
+#import "BroadcomV3D71Pace.h"
 #import "BroadcomV3D71Buffer.h"
 #import "BroadcomV3D71Texture.h"
 #import <os/lock.h>
@@ -47,6 +48,8 @@ enum { kPage = 16384 };
     NSUInteger _bufferCount, _bufferRoom;
     NSMutableArray<BroadcomV3D71Remains *> *_remains;      // nil: there were none yet
     _Atomic MTLPurgeableState _purgeable;
+    _Atomic int _writing;                                  // -writes:
+    uint64_t _renewals;                                    // how often a buffer came
     struct BroadcomV3D71Living *_living; // among the device's heaps
 }
 
@@ -333,6 +336,7 @@ static BOOL isIn(NSRange inner, NSRange outer)
     }
     *place = _bufferCount;
     _buffers[_bufferCount++] = (struct Buffer){bytes, place};
+    _renewals++; // what the program writes by its address nobody is told
     for (NSUInteger k = 0; k < _placeCount; k++) { // (also if none owes rows yet: another thread's job may be about to)
         if (NSIntersectionRange(_places[k].bytes, bytes).length != 0) {
             copies = copies ?: [NSMutableArray array];
@@ -355,6 +359,27 @@ static BOOL isIn(NSRange inner, NSRange outer)
     _buffers[*place] = _buffers[--_bufferCount]; // the last one, there
     *_buffers[*place].place = *place;
     os_unfair_lock_unlock(&_lock);
+}
+
+- (void)writes:(BOOL)begins
+{
+    atomic_fetch_add(&_writing, begins ? 1 : -1);
+}
+
+- (uint64_t)renewalsFor:(BroadcomV3D71Copy *)copy
+{
+    if (atomic_load(&_writing) != 0) { // (first of all: what is written is counted before that is over)
+        return kBroadcomV3D71NotKnown;
+    }
+    os_unfair_lock_lock(&_lock);
+    const uint64_t renewals = _renewals;
+    const struct Place *const own = [self placeOf:copy];
+    BOOL known = own != NULL && !own->givenUp;
+    for (NSUInteger k = 0; k < _bufferCount && known; k++) {
+        known = NSIntersectionRange(_buffers[k].bytes, own->bytes).length == 0;
+    }
+    os_unfair_lock_unlock(&_lock);
+    return known ? renewals : kBroadcomV3D71NotKnown;
 }
 
 - (BOOL)hasBufferIn:(NSRange)range
@@ -429,6 +454,7 @@ static BOOL isIn(NSRange inner, NSRange outer)
 
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options
 {
+    BROADCOMV3D71_OWN_CALL;
     const NSUInteger offset = self.type == MTLHeapTypeAutomatic ? [self take:length alignment:kBroadcomV3D71HeapUnit] : NSNotFound;
     if (offset == NSNotFound) {
         return nil;
@@ -438,6 +464,7 @@ static BOOL isIn(NSRange inner, NSRange outer)
 
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options atOffset:(NSUInteger)offset
 {
+    BROADCOMV3D71_OWN_CALL;
     if (self.type != MTLHeapTypePlacement || length == 0 || offset > _size || length > _size - offset) {
         return nil;
     }
@@ -446,6 +473,7 @@ static BOOL isIn(NSRange inner, NSRange outer)
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
 {
+    BROADCOMV3D71_OWN_CALL;
     const NSUInteger bytes = [BroadcomV3D71Texture bytesForDescriptor:descriptor bytesPerRow:0];
     if (bytes == 0) {
         [_device say:[NSString stringWithFormat:@"no texture on a heap of format %lu, type %lu, %lux%lux%lu, %lu samples%@", (unsigned long)descriptor.pixelFormat,
@@ -461,6 +489,7 @@ static BOOL isIn(NSRange inner, NSRange outer)
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor atOffset:(NSUInteger)offset
 {
+    BROADCOMV3D71_OWN_CALL;
     return self.type == MTLHeapTypePlacement && offset <= _size ? [self textureWithDescriptor:descriptor offset:offset] : nil;
 }
 

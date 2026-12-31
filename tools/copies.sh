@@ -19,7 +19,7 @@ one() { # <name> <seed> <first group> <groups> <setting>... (perl is the system'
     [ -n "$planted" ] || { { grep -A12 WRONG "$work/$name.txt" || true; } | cut -c1-300 | head -40; echo "$name: exit $code: $(tail -1 "$work/$name.txt")"; }
     [ $code = 0 ] || touch "$work/bad"
 }
-forced="V3DCOPIED=2 V3DJOINED=1 V3DWAITS=3" owed="V3DROWS=2 V3DSTRAIGHT=2"
+forced="V3DCOPIED=2 V3DJOINED=1 V3DWAITS=3 COPIESWAITS=1" owed="V3DROWS=2 V3DSTRAIGHT=2"
 if [ -n "$planted" ]; then
     only="${2:-}"; missed=0
     plant() { # <name> <what is there> <what is there instead> [<the kinds of textures that show it, else all>]
@@ -28,9 +28,11 @@ if [ -n "$planted" ]; then
         rm -rf "$work/source" "$work/v.bundle"; cp -R BroadcomV3D71MTLDriver "$work/source"; cp -R build/BroadcomV3D71MTLDriver.bundle "$work/v.bundle"
         python3 -I - "$work/source" "$2" "$3" <<'P' || { echo "$1: FAILED: there is no such place any more"; missed=1; return; }
 import sys
-folder, old, new = sys.argv[1:]; paths = [f"{folder}/BroadcomV3D71{name}" for name in ("Together.m", "RenderPass.m", "Texture.m", "Copy.m", "Heap.m", "Blit.m", "Compute.m")]; found = [path for path in paths if open(path).read().count(old) == 1]
-if len(found) != 1: sys.exit(1)
-text = open(found[0]).read(); open(found[0], "w").write(text.replace(old, new))
+folder, old, new = sys.argv[1:]; paths = [f"{folder}/BroadcomV3D71{name}" for name in ("Together.m", "RenderPass.m", "Texture.m", "Copy.m", "Heap.m", "Blit.m", "Compute.m")]
+for old, new in zip(old.split("\n=====\n"), new.split("\n=====\n"), strict=True): # (several places at once)
+    found = [path for path in paths if open(path).read().count(old) == 1]
+    if len(found) != 1: sys.exit(1)
+    text = open(found[0]).read(); open(found[0], "w").write(text.replace(old, new))
 P
         xcrun clang -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -mmacosx-version-min=26.5 -arch arm64 -O1 -fobjc-arc -fmodules -w -bundle -framework Foundation -framework Metal -framework IOKit -framework IOSurface \
             -IBroadcomV3D71 -I"$work/source/mesa" -Icompiler -o "$work/v.bundle/Contents/MacOS/BroadcomV3D71MTLDriver" "$work"/source/*.m "$work"/source/*.c
@@ -46,14 +48,34 @@ P
     plant "a job's copy is lost when it is given back" "        _dropped = memory ?: _dropped;" ""
     plant "a record keeps the place of a copy that is gone" "before->_memory != nil && before->_number == _sampledNumber" "before->_memory != nil"
     plant "a stencil's copy is not old" "            atomic_fetch_add(&root->_stencils->_changes, 1);" "" "stencil"
-    plant "a pass draws over rows that are owed" "the rows of what kernels wrote before
-    if (BroadcomV3D71AnyOwes()) {" "none
-    if (NO) {"
+    plant "a pass draws over rows that are owed" "    if (BroadcomV3D71AnyOwes()) {
+        NSArray<BroadcomV3D71Texture *> *const targets" "    if (NO) {
+        NSArray<BroadcomV3D71Texture *> *const targets"
     plant "a blit into rows that are owed" "            [from bringRows];
             [to bringRows];" "            [from bringRows];" "own private"
     plant "what another texture of the heap owes is not brought" "        [root->_heap bringRowsBeside:root->_copy covered:covered];" "" "heap heaparray"
     plant "a heap's texture takes along what it owes" "? laterRows(self) : nil" "? nil : nil" "heap heaparray"
     plant "a texture that nobody wrote is empty, though it is beside another" " && !atomic_load(&own->_beside);" ";" "heap heaparray"
+    # The number for what a texture holds
+    stored="        atomic_fetch_add(&copy->_stored, 1);" ends="        BroadcomV3D71Job *job = [self jobDrawing:&_pass written:_written];"
+    plant "number: a pass that stores the copy too leaves it as it was" "$stored" "        ;"
+    plant "number: a pass renews it when it is encoded, and not when it has run" "$stored
+=====
+$ends" "        ;
+=====
+$ends for (BroadcomV3D71Texture *one in _written) { atomic_fetch_add(&one.copyForSampling->_stored, 1); }"
+    plant "number: there is one while passes wait that draw into the texture" "    _waits = texture;
+    [texture waits:YES];" "    ;"
+    plant "number: a job leaves its mark behind" "    [self marks:NO];" "    _marked = NO;"
+    plant "number: a kernel leaves its mark behind" "        for (BroadcomV3D71Texture *texture in marked) {
+            [texture writes:NO];
+        }" "" "own private filled array levels"
+    plant "number: other programs' writes into a surface do not renew it" "    now.writes = BroadcomV3D71WritesOf(root->_surface);" "    now.writes = (struct BroadcomV3D71Writes){.begun = atomic_load(&gIntoSurfaces) + 1, .ended = 0}; now.writes.ended = now.writes.begun - 1;" "surface shared"
+    plant "number: a surface that is open has one" " || (root->_surface != NULL && !BroadcomV3D71IsAtRest(now.writes)) ? 0" " ? 0" "surface"
+    plant "number: two textures have the same" "        _given = atomic_fetch_add(&numbers, 1) + 1;" "        (void)numbers; _given++;"
+    plant "number: a buffer that lay over the texture leaves it" "    _renewals++; // what the program writes by its address nobody is told" "" "heap heaparray"
+    plant "number: there is one below a buffer" "        known = NSIntersectionRange(_buffers[k].bytes, own->bytes).length == 0;" "        known = YES;" "heap heaparray"
+    plant "number: what was thrown away has its own still" "    atomic_fetch_add(&_stored, 1); // what comes now is something else" ""
     plant "a level that a pass drew counts for all" "        if (other != l) {
             const struct BroadcomV3D71Written all" "        if (NO) {
             const struct BroadcomV3D71Written all" "levels"

@@ -8,6 +8,7 @@
 
 #import <stdatomic.h>
 #import "BroadcomV3D71Buffer.h"
+#import "BroadcomV3D71Pace.h"
 #import "BroadcomV3D71Copy.h"
 #import "BroadcomV3D71Heap.h"
 #import "BroadcomV3D71Texture.h"
@@ -187,6 +188,7 @@
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71Texture *texture = [[BroadcomV3D71Texture alloc] initWithDevice:_device descriptor:descriptor memory:_memory
                                                                           offset:_memoryOffset + offset bytesPerRow:bytesPerRow limit:_length - MIN(offset, _length)];
     [texture cutFromBuffer:self];
@@ -196,12 +198,14 @@
 - (id<MTLTexture>)newLinearTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow
                                    bytesPerImage:(NSUInteger)bytesPerImage
 {
+    BROADCOMV3D71_OWN_CALL;
     return [self newTextureWithDescriptor:descriptor offset:offset bytesPerRow:bytesPerRow];
 }
 
 /// Tiled as Apple's GPUs have it: not here.
 - (id<MTLTexture>)newTiledTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow
 {
+    BROADCOMV3D71_OWN_CALL;
     return nil;
 }
 

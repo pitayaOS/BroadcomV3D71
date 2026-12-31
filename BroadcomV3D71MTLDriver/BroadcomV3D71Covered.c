@@ -63,6 +63,18 @@ uint8_t BroadcomV3D71PixelsOf(const uint64_t *code, uint32_t instructions)
     return found;
 }
 
+bool BroadcomV3D71AsksItsGroup(const uint64_t *code, uint32_t instructions)
+{
+    for (uint32_t i = 0; i < instructions; i++) {
+        const uint32_t adds = bits(code[i], 24, 8), other = bits(code[i], 0, 6);
+        // eidx; ballot, bcastf, alleq and allfeq; shuffle
+        if (!isBranch(code[i]) && ((adds == 187 && other == 2) || (adds == 188 && other >= 38 && other <= 41) || adds == 254)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Whether an instruction takes the next uniform: by its signal, or by a write into a register that goes on with one (TLBU, TMUAU, VPMU, SYNCU)
 static bool takesUniform(uint64_t word)
 {
@@ -448,10 +460,11 @@ static bool follow(const struct Program *program, struct Reading *r, const struc
         if (plain || signal == kFound) {
             m->registers[0] = loaded;
         } else if (loads && magic) {
-            if (to != 9) {
+            // Into nowhere: a word of a structure that nobody needs, which the program reads past. (By this the strip that Core Animation clears in its second colour was thought to be anywhere)
+            if (to != 9 && to != 6) {
                 return false;
             }
-            found = loaded;
+            found = to == 9 ? loaded : found;
         } else if (loads) {
             m->registers[to] = loaded;
         }
@@ -597,6 +610,19 @@ static int32_t endBefore(int64_t edge, bool samples4)
     return (int32_t)((edge - 4 - (samples4 ? 56 : 32)) >> 6) + 1;
 }
 
+/// The same the other way round: the first pixel that may have a sample past `edge`, and one past the last that may have one before it. A sixteenth of a pixel to the other side: a place that the GPU
+/// had a little beside the one that is worked out here would change nothing. For an edge on a whole pixel, half a pixel from the nearest middle, both are that pixel
+static int32_t mayBegin(int64_t edge, bool samples4)
+{
+    const int64_t at = edge - 4 - (samples4 ? 56 : 32);
+    return (int32_t)-(-at >> 6);
+}
+
+static int32_t mayEnd(int64_t edge, bool samples4)
+{
+    return (int32_t)((edge + 4 - (samples4 ? 8 : 32)) >> 6) + 1;
+}
+
 struct Whole {
     int64_t left, top, right, bottom;
 };
@@ -633,6 +659,11 @@ static bool hasAll(const struct Corner *t, const int64_t *middle, struct Whole w
     return true;
 }
 
+bool BroadcomV3D71Follows(const struct BroadcomV3D71Reach *draw)
+{
+    return draw->record != 0 && draw->instances <= 1 && draw->count >= 3 && draw->count <= kMostVertices;
+}
+
 uint32_t BroadcomV3D71Boxes(const struct BroadcomV3D71Reach *draw, BroadcomV3D71Look look, void *who, struct BroadcomV3D71Box *boxes, uint32_t most)
 {
     const struct Whole window = {draw->left, draw->top, draw->right, draw->bottom};
@@ -640,7 +671,7 @@ uint32_t BroadcomV3D71Boxes(const struct BroadcomV3D71Reach *draw, BroadcomV3D71
         return 0;
     }
     boxes[0] = boxOf(window, 0); // what is the answer wherever something is unknown
-    const uint8_t *record = draw->record != 0 && draw->instances <= 1 && draw->count >= 3 && draw->count <= kMostVertices ? look(who, draw->record, 32 + 16u * draw->attributes) : NULL;
+    const uint8_t *record = BroadcomV3D71Follows(draw) ? look(who, draw->record, 32 + 16u * draw->attributes) : NULL;
     if (record == NULL) {
         return 1;
     }
@@ -713,6 +744,7 @@ uint32_t BroadcomV3D71Boxes(const struct BroadcomV3D71Reach *draw, BroadcomV3D71
         // Two triangles that are a rectangle: they have the two ends of one diagonal, the very same vertices, so that nothing is between them; and each has one more corner
         struct Whole covered = {0, 0, 0, 0};
         uint32_t used = 1;
+        bool upright = false; // of which it is known to a sixteenth of a pixel where its sides are
         if (here == 2) {
             uint32_t alone[2] = {3, 3}, shared = 0, last = 0;
             for (uint32_t a = 0; a < 3; a++) {
@@ -729,11 +761,12 @@ uint32_t BroadcomV3D71Boxes(const struct BroadcomV3D71Reach *draw, BroadcomV3D71
             alone[1] = last == 6 ? 0 : last == 5 ? 1 : last == 3 ? 2 : 3;
             if (shared == 2 && alone[0] < 3 && alone[1] < 3) {
                 const struct Corner *p = &t[alone[0]], *q = &t[3 + alone[1]], *s = &t[(alone[0] + 1) % 3], *e = &t[(alone[0] + 2) % 3];
-                const bool upright = (p->across == s->across && p->down == e->down && q->across == e->across && q->down == s->down)
+                const bool square = (p->across == s->across && p->down == e->down && q->across == e->across && q->down == s->down)
                     || (p->across == e->across && p->down == s->down && q->across == s->across && q->down == e->down);
-                if (upright && s->across != e->across && s->down != e->down) {
+                if (square && s->across != e->across && s->down != e->down) {
                     used = 2;
                     if (p->inside && q->inside && s->inside && e->inside) {
+                        upright = !draw->lines;
                         const int32_t left = s->across < e->across ? s->across : e->across, right = s->across < e->across ? e->across : s->across;
                         const int32_t top = s->down < e->down ? s->down : e->down, bottom = s->down < e->down ? e->down : s->down;
                         covered = (struct Whole){firstPast(left + middle[0], four), firstPast(top + middle[1], four), endBefore(right + middle[0], four),
@@ -744,6 +777,9 @@ uint32_t BroadcomV3D71Boxes(const struct BroadcomV3D71Reach *draw, BroadcomV3D71
             }
         }
         if (used == 1) {
+            // (a part of a frame that has no width or no height: it has a pixel's middle only if it lies on it)
+            upright = !draw->lines && t[0].inside && t[1].inside && t[2].inside
+                && ((t[0].across == t[1].across && t[0].across == t[2].across) || (t[0].down == t[1].down && t[0].down == t[2].down));
             const struct Whole all = both(window, port);
             const bool deep = t[0].z >= 0 && t[0].z <= t[0].w && t[1].z >= 0 && t[1].z <= t[1].w && t[2].z >= 0 && t[2].z <= t[2].w;
             const int32_t far = 1 << 18; // the GPU counts no further
@@ -752,7 +788,7 @@ uint32_t BroadcomV3D71Boxes(const struct BroadcomV3D71Reach *draw, BroadcomV3D71
                 covered = all;
             }
         }
-        // All that they may reach, and a pixel around it
+        // All that they may reach, and a pixel around it where it is not known better
         int32_t least[2] = {INT32_MAX, INT32_MAX}, greatest[2] = {INT32_MIN, INT32_MIN};
         for (uint32_t v = 0; v < 3 * used; v++) {
             const int32_t at[2] = {t[v].across, t[v].down};
@@ -761,7 +797,9 @@ uint32_t BroadcomV3D71Boxes(const struct BroadcomV3D71Reach *draw, BroadcomV3D71
                 greatest[k] = at[k] > greatest[k] ? at[k] : greatest[k];
             }
         }
-        const struct Whole around = {((least[0] + middle[0]) >> 6) - 1, ((least[1] + middle[1]) >> 6) - 1, ((greatest[0] + middle[0]) >> 6) + 2, ((greatest[1] + middle[1]) >> 6) + 2};
+        const struct Whole around = upright
+            ? (struct Whole){mayBegin(least[0] + middle[0], four), mayBegin(least[1] + middle[1], four), mayEnd(greatest[0] + middle[0], four), mayEnd(greatest[1] + middle[1], four)}
+            : (struct Whole){((least[0] + middle[0]) >> 6) - 1, ((least[1] + middle[1]) >> 6) - 1, ((greatest[0] + middle[0]) >> 6) + 2, ((greatest[1] + middle[1]) >> 6) + 2};
         const struct Whole reached = both(around, window);
         const bool covers = draw->covers != 0 && covered.left < covered.right && covered.top < covered.bottom;
         if (count + 2 > most) {

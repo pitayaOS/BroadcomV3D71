@@ -10,6 +10,8 @@
 //
 
 #import "BroadcomV3D71Compute.h"
+#import "BroadcomV3D71Again.h"
+#import "BroadcomV3D71Pace.h"
 #import "BroadcomV3D71Known.h"
 #import "BroadcomV3D71Archive.h"
 #import "BroadcomV3D71Arguments.h"
@@ -28,11 +30,13 @@
 #import <IOKit/IOKitLib.h>
 #import <objc/runtime.h>
 #import <stdatomic.h>
+#import <sys/sysctl.h>
 
 enum {
     kMostThreads = 256,    // V3D's in a workgroup
     kMostFolded = 1024,    // and where each does the work of several (V3DC_FOLDS)
     kMostPrograms = 64,    // of one pipeline, for so many shapes of dispatch, before the one that was not used for the longest goes
+    kMostFirsts = 512,     // shapes of dispatch that are known to have no program, for one that has none at all
 };
 
 @implementation BroadcomV3D71KernelProgram
@@ -42,6 +46,17 @@ enum {
     BroadcomV3D71FreeKernel(kernel);
 }
 
+@end
+
+/// In the place of a program that is not there yet, or was not to be had for a reason that may pass; and the program as soon as it is there
+@interface BroadcomV3D71NoKernelYet : NSObject {
+@public
+    struct BroadcomV3D71Again again;
+    BroadcomV3D71KernelProgram *program;
+    BOOL never; // it is refused
+}
+@end
+@implementation BroadcomV3D71NoKernelYet
 @end
 
 #pragma mark The pipeline
@@ -59,7 +74,8 @@ enum {
     struct v3dc_kernel_options _attributes; // of these the fetches and the indices
     BroadcomV3D71Linked *_linked; // whose memory _attributes.linked points to
     NSString *_misplaced; // or nil: its function is no kernel
-    ProgramsByCircumstances *_programs; // BroadcomV3D71KernelProgram, by struct Wanted
+    ProgramsByCircumstances *_programs; // BroadcomV3D71KernelProgram or BroadcomV3D71NoKernelYet, by struct Wanted
+    NSMutableDictionary<NSData *, BroadcomV3D71NoKernelYet *> *_firsts; // as long as it has no program at all: what was tried, by a struct Wanted that -simplify: has not seen. With @synchronized(self)
     NSMapTable<NSNumber *, BroadcomV3D71Memory *> *_spills; // what the programs put values aside in
     struct Wanted {
         uint16_t size[3];
@@ -75,7 +91,8 @@ enum {
     uint32_t _pixel;    // and the bytes of a pixel of its image block, or 0
     _Atomic BOOL _elsewhere;
     NSUInteger _most, _room;    // the threads of a threadgroup that a program is told it can have at most, and that it can have
-    NSUInteger _width;  // threadExecutionWidth, once somebody has asked for it; 0: nobody has
+    NSUInteger _width;  // threadExecutionWidth, once somebody has asked for it; 0: nobody has, or it was not to be known
+    struct BroadcomV3D71Again _widthAgain;
 }
 
 + (void)load
@@ -213,10 +230,12 @@ enum {
 - (NSUInteger)threadExecutionWidth
 {
     @synchronized(self) {
-        if (_width == 0) {
+        if (_width == 0 && BroadcomV3D71TriesNow(&_widthAgain)) {
+            const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             _width = BroadcomV3D71KernelWidth(_device, _descriptor.computeFunction, &_attributes);
+            _width == 0 ? BroadcomV3D71FailedForNow(&_widthAgain, kBroadcomV3D71FailedKernels, began) : BroadcomV3D71IsThere(&_widthAgain, kBroadcomV3D71FailedKernels);
         }
-        return _width;
+        return _width != 0 ? _width : 16;
     }
 }
 
@@ -366,11 +385,8 @@ static uint32_t sideOfBlock(NSUInteger pixels)
     }
     // Into the GPU's memory at its first dispatch, or at a later one if there was none: what was compiled stays
     if (![self intoMemory:program]) {
-        if (!program->saidNoMemory) {
-            program->saidNoMemory = YES;
-            [_device say:[NSString stringWithFormat:@"no memory for the program of the kernel %@: its dispatches are left out until there is",
-                                                    _descriptor.computeFunction.name]];
-        }
+        [_device say:[NSString stringWithFormat:@"no memory for the program of the kernel %@: its dispatches are left out until there is",
+                                                _descriptor.computeFunction.name]];
         return nil;
     }
     return program;
@@ -396,7 +412,7 @@ static uint32_t sideOfBlock(NSUInteger pixels)
     }
 }
 
-/// The same, not in the GPU's memory yet. Nil: it does not compile.
+/// The same, not in the GPU's memory yet. Nil: it does not compile, or not now.
 - (BroadcomV3D71KernelProgram *)compiledForSize:(MTLSize)size lengths:(const uint32_t *)lengths block:(const uint32_t *)block bounded:(uint8_t)bounded
                                            near:(BOOL)near wide:(uint32_t)wide mixing:(const struct v3dc_mixing *)mixing formats:(const uint32_t *)formats
 {
@@ -416,20 +432,64 @@ static uint32_t sideOfBlock(NSUInteger pixels)
         // The first program says which of the textures' formats count, and whether the size of an image block does. So the others wait for it.
         @synchronized(self) {
             if (!_compiled) {
-                BroadcomV3D71KernelProgram *first = [self makeProgram:&key];
-                if (first != nil) {
-                    _images = first->kernel->images;
-                    _pixel = first->kernel->block_bytes;
-                    _elsewhere = first->kernel->textures.elsewhere;
-                    atomic_store_explicit(&_compiled, YES, memory_order_release);
-                    [self simplify:&key];
+                NSData *const name = [NSData dataWithBytes:&key length:sizeof(key)];
+                _firsts = _firsts.count < kMostFirsts ? _firsts ?: [NSMutableDictionary dictionary] : [NSMutableDictionary dictionary];
+                BroadcomV3D71NoKernelYet *const tried = _firsts[name] ?: [BroadcomV3D71NoKernelYet new];
+                _firsts[name] = tried;
+                BroadcomV3D71KernelProgram *first = [self make:tried for:&key];
+                if (first == nil) {
+                    return nil;
                 }
-                return [_programs programFor:&key length:sizeof(key) make:^id { return first; }];
+                _images = first->kernel->images;
+                _pixel = first->kernel->block_bytes;
+                _elsewhere = first->kernel->textures.elsewhere;
+                [self simplify:&key];
+                [_programs programFor:&key length:sizeof(key) make:^id { return first; }];
+                for (NSData *other in _firsts) { // what was refused or missed until now, to be known as such
+                    BroadcomV3D71NoKernelYet *const one = _firsts[other];
+                    memcpy(&key, other.bytes, sizeof(key));
+                    [self simplify:&key];
+                    [_programs programFor:&key length:sizeof(key) make:^id { return one->never ? nil : one; }]; // (nothing is made for one that is there)
+                }
+                _firsts = nil;
+                atomic_store_explicit(&_compiled, YES, memory_order_release);
+                return first;
             }
         }
     }
     [self simplify:&key];
-    return [_programs programFor:&key length:sizeof(key) make:^id { return [self makeProgram:&key]; }];
+    const uint64_t began = BroadcomV3D71PerfWanted() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+    __block BOOL own = NO;
+    const id found = [_programs programFor:&key length:sizeof(key) make:^id {
+        own = YES;
+        BroadcomV3D71NoKernelYet *const tried = [BroadcomV3D71NoKernelYet new];
+        return [self make:tried for:&key] ?: (tried->never ? nil : tried);
+    }];
+    const uint64_t waited = began != 0 && !own ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began : 0;
+    if (waited >= 1000000) {
+        [_device note:[NSString stringWithFormat:@"v3dperf: waited %.1f ms for the program of %@ that another thread was making", waited / 1e6, _descriptor.computeFunction.name]];
+    }
+    if (object_getClass(found) != BroadcomV3D71NoKernelYet.class) {
+        return found;
+    }
+    @synchronized(found) { // a second dispatch waits for the first one's
+        return [self make:found for:&key];
+    }
+}
+
+/// Its program, which is made now if it is not there and may be tried: what was refused is not asked for again, and what was not to be had is, once a second at most
+- (BroadcomV3D71KernelProgram *)make:(BroadcomV3D71NoKernelYet *)it for:(const struct Wanted *)key __attribute__((objc_direct))
+{
+    if (it->program == nil && !it->never && BroadcomV3D71TriesNow(&it->again)) {
+        const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        it->program = [self makeProgram:key never:&it->never];
+        if (it->program != nil) {
+            BroadcomV3D71IsThere(&it->again, kBroadcomV3D71FailedKernels);
+        } else if (!it->never) {
+            BroadcomV3D71FailedForNow(&it->again, kBroadcomV3D71FailedKernels, began);
+        }
+    }
+    return it->program;
 }
 
 /// Once there is a program: without what makes no difference to this kernel. A texture's format does only where the kernel writes it, the size of an image block only if it has one.
@@ -443,8 +503,8 @@ static uint32_t sideOfBlock(NSUInteger pixels)
     }
 }
 
-/// Nil: it does not compile.
-- (BroadcomV3D71KernelProgram *)makeProgram:(const struct Wanted *)key
+/// Nil: it does not compile. `never`: nor will it later
+- (BroadcomV3D71KernelProgram *)makeProgram:(const struct Wanted *)key never:(BOOL *)never
 {
     struct v3dc_kernel_options options = _attributes;
     memcpy(options.size, key->size, sizeof(options.size));
@@ -457,7 +517,7 @@ static uint32_t sideOfBlock(NSUInteger pixels)
     memcpy(options.block, key->block, sizeof(options.block));
     BROADCOMV3D71_LOOKING(looking, _descriptor.binaryArchives);
     const uint64_t began = BroadcomV3D71PerfWanted() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
-    const struct v3dc_kernel *kernel = BroadcomV3D71CompileKernel(_device, _descriptor.computeFunction, &options);
+    const struct v3dc_kernel *kernel = BroadcomV3D71CompileKernel(_device, _descriptor.computeFunction, &options, never);
     if (began != 0 && kernel != NULL) { // (a program that tries several sizes and keeps the quickest has this in the first time of each)
         [_device note:[NSString stringWithFormat:@"v3dperf: made %@ of %u x %u x %u%s in %.1f ms: %u instructions, %u at once, allowed %u%s", _descriptor.computeFunction.name,
                                                  key->size[0], key->size[1], key->size[2], key->cut != 0 ? ", cut" : "", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1e6,
@@ -655,7 +715,7 @@ static uint32_t writtenAs(BroadcomV3D71Texture *texture)
         found = table;
     }
     // textures whose channels come back as 32 bits: a program made for them
-    uint32_t wide = 0, unmixed = 0;
+    uint32_t wide = 0, unmixed = 0, halves = 0;
     BOOL usable[32] = {NO};
     for (uint32_t i = 0; i < 32; i++) {
         if ((named->textures & 1u << i) == 0 || found.textures[i] == nil) {
@@ -668,6 +728,7 @@ static uint32_t writtenAs(BroadcomV3D71Texture *texture)
         [kept addObject:copy];
         usable[i] = YES;
         unmixed |= sampled[i].wide && !sampled[i].filters ? 1u << i : 0;
+        halves |= BroadcomV3D71IsSmallFloat(sampled[i].type) && !sampled[i].cube ? 1u << i : 0;
         for (uint32_t unit = 0; sampled[i].wide && unit < 32; unit++) {
             wide |= named->units[unit] == i ? 1u << unit : 0;
         }
@@ -681,10 +742,16 @@ static uint32_t writtenAs(BroadcomV3D71Texture *texture)
     // and where a buffer's memory ends before what the program may read of it, one that reads nothing ahead
     // (nor one that counts on fewer threads than there are)
     BOOL near = ![self reachesAhead:&program->kernel->ahead] || [self tooManyPlacesFor:program->kernel];
-    if (wide != 0 || unset != 0 || near || (named->elsewhere && program->kernel->images != 0) || BroadcomV3D71MixesOtherwise(named, &found)) {
-        // and of 32-bit floats the program mixes the pixels itself, where a sampler wants them mixed; of all where one is of a kind that the GPU has not
-        struct v3dc_mixing mixing;
-        BroadcomV3D71MixingOf(named, &found, unmixed, &mixing);
+    // and of 32-bit floats the program mixes the pixels itself, where a sampler wants them mixed; of all where one is of a kind that the GPU has not. And of 16-bit floats it puts the place
+    // where the texture unit would cut it
+    struct v3dc_mixing mixing = {0};
+    if (halves != 0) {
+        BroadcomV3D71MixingOf(named, &found, unmixed, halves, &mixing);
+    }
+    if (mixing.textures != 0 || wide != 0 || unset != 0 || near || (named->elsewhere && program->kernel->images != 0) || BroadcomV3D71MixesOtherwise(named, &found)) {
+        if (halves == 0) {
+            BroadcomV3D71MixingOf(named, &found, unmixed, 0, &mixing);
+        }
         mixing.unset = unset;
         BroadcomV3D71KernelProgram *fitting = [pipeline programForSize:size lengths:lengths block:block bounded:bounded near:near wide:wide mixing:&mixing
                                                                formats:formats];
@@ -808,12 +875,18 @@ static NSError *failure(MTLCommandBufferError code, NSString *text)
 // program's job runs before one is over. Threadgroups promise nothing about their order, so any part of them may be a job of its own.
 
 static const uint64_t kLongestDispatch = 120 * NSEC_PER_SEC; // then it is an error, as after a GPU's time limit
-static const uint32_t kPartMicroseconds = 20000;             // what a job may take: a picture at 60 Hz and a little
+
+// What a job may take, in microseconds. One of WindowServer's own a picture at 60 Hz and a little: nobody goes before the desktop. Any other program's keeps everybody from the GPU until it is through, WindowServer too, which has ten
+// jobs and more for a picture and may wait anew after each of them. So these are short. The program itself pays for that: 2 to 5 % if its threads are short and alike,
+// more if they are long or take very different times, as a part lasts as long as its longest one; and beside others who draw it has less of the GPU than with long jobs.
+// V3DPARTS=<n>, v3dparts=<n>, or while a program runs "pace parts=<n>" in /var/tmp/v3dpicture (BroadcomV3D71Told.h): so many microseconds; 0: as WindowServer's; 1: as without a word
+enum { kPartOfWindowServer = 20000, kPartOfOthers = 2000, kLeastPart = 200, kFull = 20000 };
 
 // The first job of a kernel whose time is not known yet. Without a loop the count of instructions says enough: a million threads of 4096
 // instructions take the GPU about 0.07 s, and many times that if they wait for memory. With a loop it says nothing, so the first job is as many
 // threads as the GPU holds at once (16 QPUs, 4 threads of 16 each): fewer take no less time.
-static const uint32_t kFirstThreads = 1u << 20, kFirstInstructions = 4096, kFirstOfLoop = 1024;
+// Where the parts are short the first one is, too: 65,536 threads of 1024 instructions are 1.2 ms, and some 4 if they wait for memory.
+static const uint32_t kFirstThreads = 1u << 20, kFirstInstructions = 4096, kFirstOfLoop = 1024, kFirstShort = 1u << 16, kFirstShortInstructions = 1024;
 static const uint32_t kGrowth = 16;                          // how many times the last job the next one may be: other places may be slower
 
 /// Whether the program goes back: a branch (operation 0, signals 16 to 23) to where it is or before, or to a place that is worked out
@@ -832,9 +905,64 @@ static BOOL loops(const struct v3dc_program *program)
     return NO;
 }
 
-uint32_t BroadcomV3D71FirstThreads(const struct v3dc_program *program)
+static _Atomic int gPartsTake = -1; // since somebody has said it while this program runs; -1: nobody has
+
+void BroadcomV3D71PartsTake(int microseconds)
 {
-    return loops(program) ? kFirstOfLoop : (uint32_t)MIN((uint64_t)kFirstThreads, (uint64_t)kFirstThreads * kFirstInstructions / MAX(program->instructions - program->table_words, 1u));
+    atomic_store_explicit(&gPartsTake, microseconds == 1 ? -1 : MAX(microseconds, 0), memory_order_relaxed);
+}
+
+static uint32_t partMicroseconds(void)
+{
+    static int first;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *said = getenv("V3DPARTS");
+        char arguments[1024] = "";
+        size_t size = sizeof(arguments) - 1;
+        if (said == NULL && sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && (said = strstr(arguments, "v3dparts=")) != NULL) {
+            said += strlen("v3dparts=");
+        }
+        first = said != NULL && atoi(said) != 1 ? MAX(atoi(said), 0) : kPartOfOthers;
+    });
+    const int now = atomic_load_explicit(&gPartsTake, memory_order_relaxed), goal = now >= 0 ? now : first;
+    return BroadcomV3D71IsWindowServer() || goal == 0 ? kPartOfWindowServer : (uint32_t)MIN(MAX(goal, kLeastPart), kPartOfWindowServer);
+}
+
+// Short parts are for others who wait. So as long as nobody does a program has its long ones: it has had the GPU for kQuiet, one part right after the other, and none of them waited for its turn. One that waits, or a pause,
+// and they are short again: whoever comes then has to wait for the long part that runs, and for the one that is handed over right behind it, and no more.
+// Half of the desktop's jobs take less than 0.03 ms, so a wait is often short, and is not seen each time: a second of the GPU's without one, and little is taken for one. A wrong guess costs the program speed, and nobody else.
+enum { kQuiet = 1000000, kOwnWay = 200, kPause = 100000 }; // microseconds; the way into the kernel and back takes 67 to 100
+static _Atomic uint64_t gQuiet, gLastEnd;                 // microseconds of the GPU's since then; and when the last part ended, in ns
+
+static void noteTurn(uint64_t began, uint64_t took, uint32_t microseconds)
+{
+    const uint64_t last = atomic_exchange_explicit(&gLastEnd, began + took, memory_order_relaxed);
+    if (took > ((uint64_t)microseconds + kOwnWay) * NSEC_PER_USEC || (began > last && began - last > kPause * NSEC_PER_USEC)) {
+        atomic_store_explicit(&gQuiet, 0, memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit(&gQuiet, microseconds, memory_order_relaxed);
+    }
+}
+
+/// For how many microseconds the next part of this kernel is to have the GPU. In the minute after one that took too long it is as long as WindowServer's, too: ten times as many of those would be no help to anybody
+static uint32_t goalOf(BroadcomV3D71KernelProgram *program)
+{
+    static BOOL never; // V3DALONE=0: for tests, as if somebody waited all the time
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *said = getenv("V3DALONE");
+        never = said != NULL && strcmp(said, "0") == 0;
+    });
+    const BOOL alone = !never && atomic_load_explicit(&gQuiet, memory_order_relaxed) >= kQuiet
+        && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load_explicit(&gLastEnd, memory_order_relaxed) <= kPause * NSEC_PER_USEC;
+    return alone || atomic_load_explicit(&program->mostAtOnce, memory_order_relaxed) != 0 ? kPartOfWindowServer : partMicroseconds();
+}
+
+uint32_t BroadcomV3D71FirstThreads(const struct v3dc_program *program, BOOL isShort)
+{
+    const uint64_t first = isShort ? kFirstShort : kFirstThreads, instructions = isShort ? kFirstShortInstructions : kFirstInstructions;
+    return loops(program) ? kFirstOfLoop : (uint32_t)MIN(first, first * instructions / MAX(program->instructions - program->table_words, 1u));
 }
 
 struct Parts {
@@ -893,8 +1021,10 @@ static BOOL nextPart(struct Parts *p, uint32_t most)
     return YES;
 }
 
-/// How many threads of a kernel one job runs. `measured`: a GPU runs it, and learn() hears how long it took
-static uint32_t atOnce(BroadcomV3D71KernelProgram *program, BOOL measured)
+/// How many threads of a kernel one job runs that is to take `goal`. `measured`: a GPU runs it, and learn() hears how long it took. `holds`: as many as the GPU has at work at a time. Where threads wait for memory fewer than
+/// those take no less time, and a job at whose end only some of them are at work wastes the others: so a short part has them all, once or several times. (Without that a kernel whose threads take 5 ms each had one threadgroup
+/// at a time, and took sixteen times as long.) If all of them together take longer than kFull it has as many as take that, and one of the threads of each QPU at least: up to those take no longer than one (learn()).
+static uint32_t atOnce(BroadcomV3D71KernelProgram *program, uint32_t holds, BOOL measured, uint32_t goal)
 {
     static uint32_t given; // for tools: small parts of every dispatch, which must come to the same
     static dispatch_once_t once;
@@ -902,8 +1032,20 @@ static uint32_t atOnce(BroadcomV3D71KernelProgram *program, BOOL measured)
         const char *text = getenv("V3DPART");
         given = text != NULL ? (uint32_t)strtoul(text, NULL, 0) : 0;
     });
-    const uint32_t known = atomic_load_explicit(&program->threadsAtOnce, memory_order_relaxed);
-    return given != 0 ? given : known != 0 ? known : measured ? BroadcomV3D71FirstThreads(&program->kernel->program) : kFirstThreads;
+    const BOOL isShort = goal < kPartOfWindowServer;
+    uint32_t known = atomic_load_explicit(&program->threadsAtOnce[isShort], memory_order_relaxed);
+    if (known == 0) { // but of parts of the other length something may be known
+        const uint64_t other = atomic_load_explicit(&program->threadsAtOnce[!isShort], memory_order_relaxed);
+        known = (uint32_t)(isShort && other != 0 ? MAX(other * goal / kPartOfWindowServer, 1ull) : other);
+    }
+    const uint32_t most = known != 0 ? known : measured ? BroadcomV3D71FirstThreads(&program->kernel->program, isShort) : kFirstThreads;
+    if (given != 0 || !isShort || most >= 16 * holds) {
+        return given != 0 ? given : most;
+    }
+    if (most >= holds) {
+        return most / holds * holds;
+    }
+    return known == 0 ? most : (uint32_t)MIN((uint64_t)holds, MAX((uint64_t)most * kFull / goal, (uint64_t)(holds / MAX((uint32_t)program->kernel->threads, 1u))));
 }
 
 static const uint64_t kForgiven = 60 * NSEC_PER_SEC; // as the kext forgives a program its time limits
@@ -934,9 +1076,12 @@ static void perfTellKernels(BroadcomV3D71Device *device)
     if (order.count > kTold) {
         [device note:[NSString stringWithFormat:@"v3dperf: and %lu kernels more, which took less", (unsigned long)(order.count - kTold)]];
     }
-    NSString *second = BroadcomV3D71KnownSaid();
+    NSString *second = BroadcomV3D71KnownSaid(), *const failed = BroadcomV3D71FailureText();
     if (second != nil) {
         [device note:[@"v3dperf: programs for known arguments: " stringByAppendingString:second]];
+    }
+    if (failed != nil) {
+        [device note:failed];
     }
 }
 
@@ -994,18 +1139,19 @@ static void perfKernelRan(BroadcomV3D71Device *device, NSString *name, const str
 
 /// What a job took says how large the next ones are. Of a short job most of the time is its start, so it says only that more would do. Up to
 /// 256 threads take no longer than one: each QPU has 16 of them.
-static void learn(BroadcomV3D71KernelProgram *program, uint64_t threads, uint32_t microseconds)
+static void learn(BroadcomV3D71KernelProgram *program, uint64_t threads, uint32_t microseconds, uint32_t goal)
 {
-    const uint64_t known = atomic_load_explicit(&program->threadsAtOnce, memory_order_relaxed);
+    _Atomic uint32_t *const own = &program->threadsAtOnce[goal < kPartOfWindowServer]; // (long parts and short ones have a size each)
+    const uint64_t known = atomic_load_explicit(own, memory_order_relaxed);
     uint64_t most = atomic_load_explicit(&program->mostAtOnce, memory_order_relaxed);
     if (most != 0 && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load_explicit(&program->tooLongAt, memory_order_relaxed) > kForgiven) {
         atomic_store_explicit(&program->mostAtOnce, 0, memory_order_relaxed);
         most = 0;
     }
-    const uint64_t fit = MAX(threads, 256ull) * kPartMicroseconds / MAX(microseconds, 1u), next = MIN(fit, kGrowth * threads);
-    uint64_t now = microseconds < 1000 ? MAX(known, next) : known > next ? MIN(known, fit) : next;
+    const uint64_t fit = MAX(threads, 256ull) * goal / MAX(microseconds, 1u), next = MIN(fit, kGrowth * threads);
+    uint64_t now = microseconds < MIN(1000u, goal / 2) ? MAX(known, next) : known > next ? MIN(known, fit) : next;
     now = MIN(now, most != 0 ? most : 1ull << 31);
-    atomic_store_explicit(&program->threadsAtOnce, (uint32_t)MAX(now, 1ull), memory_order_relaxed);
+    atomic_store_explicit(own, (uint32_t)MAX(now, 1ull), memory_order_relaxed);
 }
 
 /// A job that the kext ended after its 2 s. It is not run again, as it has written some of what it writes: the dispatch fails. The next
@@ -1015,7 +1161,9 @@ static void learnTooMany(BroadcomV3D71KernelProgram *program, uint64_t threads)
 {
     atomic_store_explicit(&program->tooLongAt, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), memory_order_relaxed);
     atomic_store_explicit(&program->mostAtOnce, (uint32_t)MAX(threads / 16, 256ull), memory_order_relaxed);
-    atomic_store_explicit(&program->threadsAtOnce, (uint32_t)MAX(threads / 100, 1ull), memory_order_relaxed);
+    for (int k = 0; k < 2; k++) {
+        atomic_store_explicit(&program->threadsAtOnce[k], (uint32_t)MAX(threads / 100, 1ull), memory_order_relaxed);
+    }
 }
 
 /// What is set for the attributes of a kernel
@@ -1428,20 +1576,9 @@ struct Set {
 
 - (void)leftOut:(NSString *)why code:(MTLCommandBufferError)code
 {
-    NSString *const what = [_what ?: @"a dispatch" stringByAppendingString:@" is left out: "];
-    [_buffer ?: _ranIn lacks:[what stringByAppendingString:why] code:code];
-    static NSMutableSet *said;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        said = [NSMutableSet set];
-    });
-    @synchronized(said) {
-        if ([said containsObject:why]) {
-            return;
-        }
-        [said addObject:why];
-    }
-    [_device say:[what stringByAppendingString:why]];
+    NSString *const what = [NSString stringWithFormat:@"%@ is left out: %@", _what ?: @"a dispatch", why];
+    [_buffer ?: _ranIn lacks:what code:code];
+    [_device say:what];
 }
 
 /// A grid of threads in threadgroups: how many there are of these, and on which sides some of their threads are beyond the grid
@@ -1753,6 +1890,11 @@ static void flushBuffer(BroadcomV3D71CommandBuffer *commands, BroadcomV3D71Buffe
                 memcpy(&words[i], &level, sizeof(level));
                 break;
             }
+            case V3DC_TEXTURE_STEP: {
+                const float step = BroadcomV3D71StepOf(u.buffer < 32 ? found->textures[u.buffer] : nil, u.value);
+                memcpy(&words[i], &step, sizeof(step));
+                break;
+            }
             case V3DC_TEXTURE_WIDTH: case V3DC_TEXTURE_HEIGHT: case V3DC_TEXTURE_DEPTH: case V3DC_TEXTURE_LAYERS: case V3DC_TEXTURE_LEVELS:
             case V3DC_TEXTURE_SAMPLES: {
                 id<MTLTexture> t = u.buffer < 32 ? found->textures[u.buffer] : nil;
@@ -1793,10 +1935,18 @@ static void flushBuffer(BroadcomV3D71CommandBuffer *commands, BroadcomV3D71Buffe
         // One job after the other, each of as many threadgroups as the GPU counts and does in a short time, so that other programs' jobs
         // come in between
         NSError *failed = nil;
+        NSArray<BroadcomV3D71Texture *> *const marked = pretends || offline ? nil : [images ?: @[] arrayByAddingObjectsFromArray:dispatch->rowed ?: @[]];
+        for (BroadcomV3D71Texture *texture in marked) {
+            [texture writes:YES];
+        }
         struct Parts parts = {.counts = {counts[0], counts[1], counts[2]}};
-        const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        while (nextPart(&parts, atOnce(program, !pretends && !offline) / perGroup)) {
-            if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began > kLongestDispatch) {
+        uint64_t worked = 0; // nanoseconds of the GPU's own: what the dispatch waits for others is no fault of its own
+        // By the job's own words (v3dc_kernel_dispatch()): so many threadgroups, 0 are 16, go together into so many sixteens and one, and each thread of a QPU takes one of these
+        const uint32_t together = (cfg[3] >> 8 & 0xf) != 0 ? cfg[3] >> 8 & 0xf : 16, sixteens = (cfg[3] >> 12 & 0xff) + 1;
+        const uint32_t holds = MAX(MIN(device.info->qpus, 64u) * MAX((uint32_t)kernel->threads, 1u) * together / sixteens, 1u) * perGroup; // (multiplied first: large threadgroups go together, and more of them than there is room for)
+        BOOL ranSome = NO;
+        for (uint32_t goal = goalOf(program); nextPart(&parts, atOnce(program, holds, !pretends && !offline, goal) / perGroup); goal = goalOf(program)) {
+            if (worked > kLongestDispatch) {
                 failed = failure(MTLCommandBufferErrorTimeout, [NSString stringWithFormat:@"A dispatch of %@ of %u x %u x %u threadgroups took "
                                                                 @"longer than %llu s.", dispatch->pipeline.function.name, counts[0], counts[1], counts[2], kLongestDispatch / NSEC_PER_SEC]);
                 break;
@@ -1903,48 +2053,51 @@ static void flushBuffer(BroadcomV3D71CommandBuffer *commands, BroadcomV3D71Buffe
             struct BroadcomV3D71Compute call = {.milliseconds = BroadcomV3D71Rank()};
             memcpy(call.cfg, cfg, sizeof(call.cfg));
             struct BroadcomV3D71DrawResult result = {0};
-            const uint64_t callBegan = BroadcomV3D71PerfWanted() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+            const uint64_t callBegan = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             const kern_return_t called = BroadcomV3D71RunOnGPU(device, kBroadcomV3D71Compute, &call, sizeof(call), &result);
-            if (callBegan != 0 && called == KERN_SUCCESS) {
+            const uint64_t callTook = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - callBegan;
+            ranSome = YES;
+            if (BroadcomV3D71PerfWanted() && called == KERN_SUCCESS) {
+                BROADCOMV3D71_PACE(Measures);
                 uint64_t bytes = 0;
                 for (uint32_t i = 0; i < 31; i++) {
                     bytes += dispatch->buffers[i] != nil ? arguments[i].length : 0;
                 }
                 perfKernelRan(device, [NSString stringWithFormat:@"%@%s of %lu x %lu x %lu%s", dispatch->pipeline.function.name, dispatch->second ? "(known)" : "",
                                                                  (unsigned long)size.width, (unsigned long)size.height, (unsigned long)size.depth,
-                                                                 dispatch->bounded != 0 ? ", cut" : ""], kernel, bytes, ran, result.renderMicroseconds,
-                              clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - callBegan);
-            }
-            for (BroadcomV3D71Buffer *b in written) {
-                if (b.iosurface != NULL) {
-                    [b.memory syncWritten:YES]; // other programs are told next, and look at it
-                } else {
-                    [running owesFlushOf:b.memory];
-                }
-                [b contentsChanged];
+                                                                 dispatch->bounded != 0 ? ", cut" : ""], kernel, bytes, ran, result.renderMicroseconds, callTook);
             }
             if (called != KERN_SUCCESS) {
-                failed = failure(called == (kern_return_t)kIOReturnOffline ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorInternal,
+                failed = failure(called == (kern_return_t)kIOReturnOffline ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorInternal, // (the connection has ended)
                                [NSString stringWithFormat:@"The GPU's driver did not take a dispatch: 0x%x.", called]);
                 break;
             }
             if (result.failed != kBroadcomV3D71DrawDone) {
                 const MTLCommandBufferError code = result.result == (uint32_t)kIOReturnTimeout ? MTLCommandBufferErrorTimeout
                     : result.result == (uint32_t)kIOReturnVMError ? MTLCommandBufferErrorPageFault
-                    : result.result == (uint32_t)kIOReturnNoMemory ? MTLCommandBufferErrorOutOfMemory
-                    : result.result == (uint32_t)kIOReturnOffline ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorInternal;
-                failed = failure(code,
-                               [NSString stringWithFormat:@"The GPU failed at a dispatch of %@: 0x%x, address 0x%llx.", dispatch->pipeline.function.name, result.result,
-                                                          result.faultAddress]);
+                    : result.result == (uint32_t)kIOReturnNoMemory ? MTLCommandBufferErrorOutOfMemory : MTLCommandBufferErrorInternal; // (kIOReturnOffline too: as a drawing's in RenderPass.m)
+                failed = failure(code, result.result == (uint32_t)kIOReturnOffline ? @"The GPU has not come back from a reset yet: this was discarded."
+                    : [NSString stringWithFormat:@"The GPU failed at a dispatch of %@: 0x%x, address 0x%llx.", dispatch->pipeline.function.name, result.result, result.faultAddress]);
                 if (code == MTLCommandBufferErrorTimeout) {
                     learnTooMany(program, ran);
                 }
                 break;
             }
+            worked += result.renderMicroseconds != 0 ? result.renderMicroseconds * NSEC_PER_USEC : callTook; // (0: below)
+            noteTurn(callBegan, callTook, result.renderMicroseconds);
             if (result.renderMicroseconds != 0 || pretends) { // 0: when it ended nobody knows (V3DGPU::lostEnds())
-                learn(program, ran, result.renderMicroseconds);
+                learn(program, ran, result.renderMicroseconds, goal);
                 [dispatch->known ran:ran microseconds:result.renderMicroseconds second:dispatch->second];
             }
+        }
+        // Once for all parts, also if one of them failed: nothing else of this buffer looks at what they write before they are through
+        for (BroadcomV3D71Buffer *b in ranSome ? written : nil) {
+            if (b.iosurface != NULL) {
+                [b.memory syncWritten:YES]; // other programs are told next, and look at it
+            } else {
+                [running owesFlushOf:b.memory];
+            }
+            [b contentsChanged];
         }
         if (offline && !pretends) {
             return failure(MTLCommandBufferErrorInternal, device.connection == IO_OBJECT_NULL ? @"There is no GPU to compute with."
@@ -1967,6 +2120,9 @@ static void flushBuffer(BroadcomV3D71CommandBuffer *commands, BroadcomV3D71Buffe
         for (BroadcomV3D71Texture *texture in pretends ? @[] : images) {
             [texture.sampledMemory syncWritten:YES];
             [texture takeSampledBack];
+        }
+        for (BroadcomV3D71Texture *texture in marked) {
+            [texture writes:NO];
         }
         return failed;
     }];
@@ -2304,6 +2460,7 @@ static void flushBuffer(BroadcomV3D71CommandBuffer *commands, BroadcomV3D71Buffe
 
 - (void)endEncoding
 {
+    BROADCOMV3D71_OWN_CALL;
     if (_blockCount != 0) {
         [self leftOut:@"an if or a while has no end"];
         while (_blockCount != 0) {

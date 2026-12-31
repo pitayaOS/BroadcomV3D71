@@ -22,6 +22,9 @@
 #include "arguments.h"
 #include "known.h"
 #include "mixing.h"
+#include "carried.h"
+#include "still.h"
+#include "moving.h"
 #include "unset.h"
 #include "old.h"
 #include "ahead.h"
@@ -38,6 +41,7 @@ uint32_t v3d_csd_choose_workgroups_per_supergroup(struct v3d_device_info *devinf
 #include "zeros.h"
 #include "between.h"
 #include "lasting.h"
+#include "../BroadcomV3D71MTLDriver/BroadcomV3D71Same.h"
 #include "turns.h"
 #include "trips.h"
 #include "columns.h"
@@ -73,8 +77,13 @@ struct compiled {
 	const struct held *held;        /* of a kernel for known arguments, while it is made */
 	struct v3dc_reach finds, puts, takes; /* and vertex_finds, vertex_puts, vertex_takes */
 	uint32_t short_textures;        /* of a fragment function's: v3dc_pipeline.fragment_halves */
+	uint32_t way;                   /* and .fragment_way: way_of() */
 	struct v3dc_ahead ahead;        /* and .fragment_ahead */
 	struct v3dc_regions *regions;   /* and .fragment_regions; NULL: nothing is told */
+	struct carried_all carried;     /* and what the vertices may add to its places */
+	struct v3dc_still still;        /* and .fragment_still */
+	bool carries;                   /* of a vertex function's: it adds it */
+	bool moves;                     /* there may be numbers among its constants that stand for words of the contents (moving.c) */
 	unsigned *holders;              /* how many have it: whoever compiled it, pipelines that are being made, the table below. Under kept_lock */
 };
 
@@ -390,6 +399,29 @@ kinds_alone(nir_builder *b, nir_alu_instr *alu, void *data)
 	return true;
 }
 
+/* And the rest of what a function was read with, after its bitcode and that of what it calls. NULL: there is none */
+static void
+digest_rest(uint64_t name[2], const uint32_t what[5], const uint32_t *image_formats, const uint8_t *packed, const struct air_patch *patch)
+{
+	digest(name, what, 5 * sizeof(*what));
+	if (image_formats != NULL)
+		digest(name, image_formats, 32 * sizeof(*image_formats));
+	if (packed != NULL)
+		digest(name, packed, V3DC_PLACES);
+	if (patch != NULL)
+		digest(name, patch, sizeof(*patch));
+}
+
+/* The same name for a function that is the same as this one, whatever macOS its bitcode was made for (BroadcomV3D71Same.h): what is kept from one run to the next
+ * is found by it. In the process itself the bytes say enough, and are digested in a fiftieth of the time. */
+static void
+digest_same(uint64_t name[2], const void *bitcode, size_t bytes)
+{
+	uint8_t is[kBroadcomV3D71SameBytes];
+	BroadcomV3D71Same(bitcode, bytes, is);
+	digest(name, is, sizeof(is));
+}
+
 /* A function as read, lent until give_back(): out of the table, or kept from before, or translated now. A fragment function is tidied, and has the places of its
  * inputs by its own list (air_function.link): see hand_over(). NULL: no memory */
 static struct kept_function *
@@ -400,18 +432,12 @@ function_of(const void *bitcode, size_t bytes, const struct v3dc_linked *linked,
 	static const uint32_t none[32];
 	image_formats = image_formats != NULL && memcmp(image_formats, none, sizeof(none)) == 0 ? NULL : image_formats;
 	packed = packed != NULL && memcmp(packed, none, V3DC_PLACES) == 0 ? NULL : packed;
-	uint64_t name[2] = { 0x6a09e667f3bcc908ull, 0xbb67ae8584caa73bull };
+	uint64_t name[2] = { 0x6a09e667f3bcc908ull, 0xbb67ae8584caa73bull }, lasting[2] = { name[0], name[1] };
 	const uint32_t what[5] = { linked != NULL ? linked->count : 0, thrown, image_formats != NULL, packed != NULL, patch != NULL };
 	digest(name, bitcode, bytes);
-	digest(name, what, sizeof(what));
 	if (linked != NULL)
 		digest_linked(name, linked);
-	if (image_formats != NULL)
-		digest(name, image_formats, sizeof(none));
-	if (packed != NULL)
-		digest(name, packed, V3DC_PLACES);
-	if (patch != NULL)
-		digest(name, patch, sizeof(*patch));
+	digest_rest(name, what, image_formats, packed, patch);
 	pthread_mutex_lock(&kept_lock);
 	struct kept_function *f = NULL, *old = NULL;
 	for (unsigned k = 0; k < KEPT_FUNCTIONS && f == NULL; k++) {
@@ -438,14 +464,23 @@ function_of(const void *bitcode, size_t bytes, const struct v3dc_linked *linked,
 		free_function(old);
 	if (f == NULL)
 		return NULL;
+	if (find != NULL || keep != NULL) { /* the name for the next run */
+		digest_same(lasting, bitcode, bytes);
+		for (uint32_t k = 0; linked != NULL && k < linked->count; k++) {
+			if (linked->names != NULL && linked->names[k] != NULL)
+				digest(lasting, linked->names[k], strlen(linked->names[k]) + 1);
+			digest_same(lasting, linked->bitcode[k], linked->bytes[k]);
+		}
+		digest_rest(lasting, what, image_formats, packed, patch);
+	}
 	struct air_linked list;
-	if (!found_function(find, name, &f->function)) {
+	if (!found_function(find, lasting, &f->function)) {
 		air_to_nir_linked(bitcode, bytes, &air_options, NULL, linked != NULL ? linked_of(linked, &list) : NULL, image_formats, thrown, packed,
 				  patch, &f->function);
 		if (f->function.nir != NULL && f->function.stage == MESA_SHADER_FRAGMENT)
 			tidy(f->function.nir);
 		if (f->function.nir != NULL) {
-			write_function(keep, name, &f->function);
+			write_function(keep, lasting, &f->function);
 			/* What the reading threw away again is still the shader's memory: 33 MB of Core Animation's general one, and a copy has 14 */
 			nir_shader *copy = nir_shader_clone(NULL, f->function.nir);
 			ralloc_free(f->function.nir);
@@ -636,6 +671,18 @@ goes_on(uint32_t gpu_patch, uint32_t all, uint32_t which)
 	return (all & which) != 0 && (gpu_patch == 10 || gpu_patch == 7 || (all & V3DC_ON_ANY_CHIP) != 0);
 }
 
+/* How a program was made of its function, as far as the arithmetic can go by it: the strategy of Mesa's that it took, and with what limits for loops whose rounds go together. (The bit
+ * above that: of the function's two ways the tidied one.) Never 0 */
+enum { WAY_TIDIED = 1 << 16, WAY_KNOWN = 1 << 17,
+       WAY_ROUNDED = 1 << 18 /* and constants in it have been rounded to half floats beforehand, by the processor (nir_shader.halves_rounded) */,
+       WAY_TO_THE_END = 1 << 19 /* it could end where no pixel is left, but is longer for the others then (nir_shader.ends_as_written) */,
+       WAY_ENDS_EARLY = 1 << 20 /* it does */ };
+static uint32_t
+way_of(uint32_t strategy, uint32_t not_whole, uint32_t most_in_group)
+{
+	return WAY_KNOWN | strategy | not_whole << 4 | most_in_group << 8;
+}
+
 /* What a program is likely to take, to be compared with another one of the same kernel: with two threads there is less to do while one of them waits */
 static float
 likely_time(const struct v3d_prog_data *data)
@@ -660,19 +707,55 @@ compile(const struct v3d_compiler *compiler, struct v3d_key *key, nir_shader *s,
 	NIR_PASS(_, s, spare_roundings, key->sampler_is_32b);
 	s->first_order = (options->allowed & V3DC_FIRST_ORDER) != 0;
 	s->ifs_as_written = (options->allowed & V3DC_IFS_AS_WRITTEN) != 0;
+	s->ends_as_written = (options->allowed & V3DC_ENDS_AS_WRITTEN) != 0;
 	s->lanes_vote = s->info.stage == MESA_SHADER_COMPUTE;
 	s->buffer_streams = s->info.stage == MESA_SHADER_COMPUTE && (options->allowed & V3DC_STREAMS) != 0;
 	/* A kernel runs for longer than a drawing program and is compiled more seldom, and one for known arguments is compiled beside, when it has run for long already */
-	s->schedules = (options->allowed & V3DC_FIRST_SCHEDULE) != 0 ? 1 : s->info.stage != MESA_SHADER_COMPUTE ? 8 : options->known_count != 0 ? 64 : 32;
+	const bool late = s->when_settled != NULL && s->when_settled != moving_settled; /* one for known numbers: as seldom, and beside. (Without them it has to be the program that there is) */
+	s->schedules = (options->allowed & V3DC_FIRST_SCHEDULE) != 0 ? 1 : s->info.stage != MESA_SHADER_COMPUTE && !(late && options->known_count != 0) ? 8 : options->known_count != 0 ? 64 : 32;
 	s->reads_on = goes_on(options->gpu_patch, options->allowed, V3DC_READS_ON);
 	s->writes_on = goes_on(options->gpu_patch, options->allowed, V3DC_WRITES_ON);
+	if (late) {
+		s->settled_by = (options->fragment_way & 15) + 1;
+		s->settled_alone = options->known_count == 0;
+		s->not_whole = options->fragment_way >> 4 & 15;
+		s->most_in_group = options->fragment_way >> 8 & 15;
+	}
+	const bool as_written = s->ends_as_written, alone = late && options->known_count == 0;
+	if (alone && (options->fragment_way & WAY_TO_THE_END) != 0)
+		s->ends_as_written = true;
 	c->code = v3d_compile(compiler, key, &c->data, s, message, options->print ? (void *)options : NULL, 0, 0, &c->bytes);
+	uint32_t not_whole_in = s->not_whole, most_in = s->most_in_group;
+	bool rounded = s->halves_rounded, to_the_end = s->ends_as_written && !as_written, ends_early = s->ended_early;
+	/* One that ends where no pixel is left has a branch more for all others, across which nothing is put in order: it stays only if it costs them little, a twentieth at most, and if it needed no
+	 * other strategy, which may leave loops as they are. In the place of a program that does so (WAY_ENDS_EARLY) it may cost an eighth: what is shorter all the same is not to go on where that one ends */
+	const uint32_t share = late && (options->fragment_way & WAY_ENDS_EARLY) != 0 ? 8 : 20;
+	if (c->code != NULL && c->data != NULL && ends_early && !alone) {
+		struct v3d_prog_data *data = NULL;
+		uint32_t bytes = 0;
+		s->ends_as_written = true;
+		uint64_t *code = v3d_compile(compiler, key, &data, s, message, options->print ? (void *)options : NULL, 0, 0, &bytes);
+		const bool better = code != NULL && data != NULL && bytes != 0
+			&& (data->threads != c->data->threads ? data->threads > c->data->threads : data->spill_size != c->data->spill_size ? data->spill_size < c->data->spill_size
+			    : data->compile_strategy_idx != c->data->compile_strategy_idx || bytes + bytes / share < c->bytes);
+		if (better) {
+			SWAP(c->code, code);
+			SWAP(c->data, data);
+			c->bytes = bytes;
+			rounded = s->halves_rounded;
+			to_the_end = true;
+		}
+		s->ends_as_written = better;
+		ends_early = !better;
+		free(code);
+		ralloc_free(data);
+	}
 	/* Rounds of a loop in groups take registers. Where that keeps values in memory, the program is made with two rounds at once as well, and where it does so still or costs
 	 * threads, with single ones, and the best one stays. */
-	bool given_up = s->groups_given_up;
+	bool given_up = s->groups_given_up && !late;
 	/* The same where a loop whose count is known took too many registers written out in whole: four rounds at once, or two. Its words of memory come together as vectors then, and
 	 * without that one by one. */
-	for (uint8_t most = 4; most != 0 && c->code != NULL && c->data != NULL && s->whole_given_up; most = most == 4 ? 2 : 0) {
+	for (uint8_t most = 4; most != 0 && c->code != NULL && c->data != NULL && s->whole_given_up && !late; most = most == 4 ? 2 : 0) {
 		struct v3d_prog_data *data = NULL;
 		uint32_t bytes = 0;
 		const unsigned in_groups = s->rounds_in_groups;
@@ -693,11 +776,13 @@ compile(const struct v3d_compiler *compiler, struct v3d_key *key, nir_shader *s,
 			SWAP(c->code, code);
 			SWAP(c->data, data);
 			c->bytes = bytes;
+			not_whole_in = most_in = most;
+			rounded = s->halves_rounded;
 		}
 		free(code);
 		ralloc_free(data);
 	}
-	for (uint8_t most = 2; most != 0 && c->code != NULL && c->data != NULL && (s->rounds_in_groups != 0 || given_up); most--) {
+	for (uint8_t most = 2; most != 0 && c->code != NULL && c->data != NULL && !late && (s->rounds_in_groups != 0 || given_up); most--) {
 		if (most == 2 ? c->data->spill_size == 0 && !given_up : given_up || (c->data->threads == 4 && c->data->spill_size == 0))
 			continue;
 		struct v3d_prog_data *data = NULL;
@@ -717,6 +802,9 @@ compile(const struct v3d_compiler *compiler, struct v3d_key *key, nir_shader *s,
 			SWAP(c->code, code);
 			SWAP(c->data, data);
 			c->bytes = bytes;
+			not_whole_in = s->not_whole;
+			most_in = most;
+			rounded = s->halves_rounded;
 		}
 		free(code);
 		ralloc_free(data);
@@ -731,6 +819,7 @@ compile(const struct v3d_compiler *compiler, struct v3d_key *key, nir_shader *s,
 		return false;
 	}
 	*c->holders = 1;
+	c->way = way_of(c->data->compile_strategy_idx, not_whole_in, most_in) | (rounded ? WAY_ROUNDED : 0) | (to_the_end ? WAY_TO_THE_END : ends_early ? WAY_ENDS_EARLY : 0);
 	bool tables = false;
 	for (uint32_t i = 0; i < c->data->uniforms.count; i++) {
 		switch (c->data->uniforms.contents[i]) {
@@ -819,7 +908,8 @@ shortest_way(const struct compiled *c)
 }
 
 /* Whether a program is to be taken in the place of another of the same function: with as many threads, nothing more put aside, and shorter by more than a few
- * instructions, which are not worth it. The other may jump over what this one always runs: its shortest way may be shorter by an eighth of what is won. */
+ * instructions, which are not worth it. The other may jump over what this one always runs: its shortest way may be shorter by an eighth of what is won. But if that is the way of pixels that are all given
+ * up it counts for nothing: the others would pay for it, and nobody knows how many these are. */
 static bool
 is_better(const struct compiled *c, const struct compiled *than)
 {
@@ -827,7 +917,13 @@ is_better(const struct compiled *c, const struct compiled *than)
 	if (count > before - before / 32 || count >= before || c->data->threads < than->data->threads || c->data->spill_size > than->data->spill_size)
 		return false;
 	const uint32_t least = shortest_way(c);
-	return least != 0 && least <= shortest_way(than) + (before - count) / 8;
+	return least != 0 && ((than->way & WAY_ENDS_EARLY) != 0 || least <= shortest_way(than) + (before - count) / 8);
+}
+
+static struct v3dc_uniform
+known_uniform(int word)
+{
+	return (struct v3dc_uniform){ .kind = V3DC_KNOWN_WORD, .buffer = word >= 32 * V3DC_USED_WORDS, .value = (uint32_t)word % (32 * V3DC_USED_WORDS) };
 }
 
 /* Where a program's tables begin, from its start: after a few words that the QPU reads ahead of the last instruction, which are not to be numbers of
@@ -904,9 +1000,13 @@ copy_program(uint8_t *at, const struct compiled *c, uint32_t optional, uint32_t 
 		case QUNIFORM_WORK_GROUP_BASE: uniforms[i] = (struct v3dc_uniform){ .kind = V3DC_GROUP_FIRST, .buffer = (uint8_t)value }; break;
 		case QUNIFORM_UNIFORM:
 			uniforms[i] = value >= ARGUMENTS_WORD ? (struct v3dc_uniform){ .kind = V3DC_CONSTANT, .value = c->held->words[value - ARGUMENTS_WORD] }
+				: moving_of(false, value) >= 0 ? known_uniform(moving_of(false, value))
+				: value >= AIR_HANDED_WORD ? (struct v3dc_uniform){ .kind = V3DC_HANDED_STEP, .buffer = (uint8_t)((value - AIR_HANDED_WORD) / 4 % 32),
+											  .value = (value - AIR_HANDED_WORD) % 4 | (value - AIR_HANDED_WORD) / 128 << 8 }
 				: value == AIR_NOWHERE_WORD ? (struct v3dc_uniform){ .kind = V3DC_NOWHERE }
 				: value >= AIR_ROWS_WORD ? (struct v3dc_uniform){ .kind = (uint8_t[]){ V3DC_ROWS_ADDRESS, V3DC_ROWS_BYTES, V3DC_TEXTURE_WIDTH, V3DC_TEXTURE_HEIGHT }[value % 4],
 											.buffer = (uint8_t)((value - AIR_ROWS_WORD) / 4) }
+				: value >= AIR_STEP_WORD ? (struct v3dc_uniform){ .kind = V3DC_TEXTURE_STEP, .buffer = (uint8_t)((value - AIR_STEP_WORD) / 3), .value = (value - AIR_STEP_WORD) % 3 }
 				: value >= AIR_LEVEL_WORD ? (struct v3dc_uniform){ .kind = V3DC_SAMPLER_LEVEL, .buffer = (uint8_t)((value - AIR_LEVEL_WORD) / 3),
 											 .value = (value - AIR_LEVEL_WORD) % 3 }
 				: value == AIR_PATCH_INDICES_WORD ? (struct v3dc_uniform){ .kind = V3DC_PATCH_INDICES }
@@ -921,7 +1021,10 @@ copy_program(uint8_t *at, const struct compiled *c, uint32_t optional, uint32_t 
 		case QUNIFORM_GET_SSBO_SIZE: uniforms[i] = (struct v3dc_uniform){ .kind = V3DC_STORAGE_BYTES, .buffer = (uint8_t)value }; break;
 		case QUNIFORM_SPILL_OFFSET: uniforms[i] = (struct v3dc_uniform){ .kind = V3DC_SPILL_ADDRESS }; break;
 		case QUNIFORM_SPILL_SIZE_PER_THREAD: uniforms[i] = (struct v3dc_uniform){ .kind = V3DC_CONSTANT, .value = aside }; break;
-		default: uniforms[i] = (struct v3dc_uniform){ .kind = V3DC_CONSTANT, .value = value }; break;
+		default:
+			uniforms[i] = c->moves && c->data->uniforms.contents[i] == QUNIFORM_CONSTANT && moving_of(true, value) >= 0 ? known_uniform(moving_of(true, value))
+				: (struct v3dc_uniform){ .kind = V3DC_CONSTANT, .value = value };
+			break;
 		}
 		if ((uniforms[i].kind == V3DC_BUFFER_ADDRESS || uniforms[i].kind == V3DC_STORAGE_ADDRESS) && uniforms[i].buffer < 32
 		    && (optional & 1u << uniforms[i].buffer) != 0)
@@ -951,7 +1054,9 @@ textures_of(struct v3dc_textures *out, const struct air_function *function, cons
 	memcpy(out->own_biases, function->own_biases, sizeof(out->own_biases));
 	memcpy(out->units, function->units, sizeof(out->units));
 	memcpy(out->met, function->met, sizeof(out->met));
-	out->mixed = mixing->textures;
+	/* (the unit's own textures are in there for another way than the usual, which `must` says, or only for their places) */
+	out->mixed = mixing->must != 0 ? mixing->textures : mixing->textures & ~mixing->unit;
+	STATIC_ASSERT(AIR_LEVEL_WORD + 3 * AIR_SAMPLERS <= AIR_STEP_WORD && AIR_STEP_WORD + 3 * AIR_TEXTURES <= AIR_ROWS_WORD);
 	out->table_first = function->table_first;
 	out->table_count = function->table_count;
 	memcpy(out->formats, function->formats, sizeof(out->formats));
@@ -1064,13 +1169,61 @@ nothing_in(nir_shader *nir, uint32_t unset)
 	}
 }
 
+struct known_halves { uint32_t of[2][V3DC_USED_WORDS]; }; /* v3dc_pipeline.fragment_lower and .fragment_upper */
+
 struct known_buffers {
 	const struct v3dc_options *options;
 	bool fragment;
 	unsigned depth;                 /* what is read under more undecided branches than this waits */
 	unsigned least;                 /* of what waits, the fewest branches that any is under */
 	struct v3dc_used used;
+	struct known_halves *halves;    /* or NULL: nobody asks */
+	struct v3dc_used moved;         /* v3dc_pipeline.fragment_moves */
 };
+
+/* Which halves of a word its users take, 1 the lower one and 2 the upper one: in doubt both */
+static unsigned
+halves_taken(nir_scalar word, unsigned most)
+{
+	unsigned taken = 0;
+	nir_foreach_use_including_if(use, word.def) {
+		if (nir_src_is_if(use) || nir_src_use_instr(use)->type != nir_instr_type_alu)
+			return 3;
+		nir_alu_instr *alu = nir_instr_as_alu(nir_src_use_instr(use));
+		const unsigned k = (unsigned)(container_of(use, nir_alu_src, src) - alu->src);
+		for (unsigned c = 0; c < nir_ssa_alu_instr_src_components(alu, k); c++) {
+			if (alu->src[k].swizzle[c] != word.comp)
+				continue;
+			const bool known = nir_op_infos[alu->op].num_inputs == 2 && k == 0 && nir_src_is_const(alu->src[1].src);
+			const uint64_t by = known ? nir_src_comp_as_uint(alu->src[1].src, alu->src[1].swizzle[c]) : 0;
+			switch (alu->op) {
+			case nir_op_u2u16: case nir_op_i2i16: case nir_op_unpack_32_2x16_split_x:
+				taken |= 1;
+				break;
+			case nir_op_unpack_32_2x16_split_y:
+				taken |= 2;
+				break;
+			case nir_op_ushr: case nir_op_ishr:
+				taken |= known && (by & 31) >= 16 ? 2 : 3;
+				break;
+			case nir_op_extract_u16: case nir_op_extract_i16:
+				taken |= !known ? 3 : by == 0 ? 1 : 2;
+				break;
+			case nir_op_iand:
+				taken |= !known ? 3 : (by & 0xffff ? 1 : 0) | (by >> 16 & 0xffff ? 2 : 0);
+				break;
+			case nir_op_mov: case nir_op_vec2: case nir_op_vec3: case nir_op_vec4:
+				taken |= most == 0 ? 3 : halves_taken(nir_get_scalar(&alu->def, nir_op_is_vec(alu->op) ? k : c), most - 1);
+				break;
+			default:
+				return 3;
+			}
+		}
+		if (taken == 3)
+			break;
+	}
+	return taken;
+}
 
 static bool
 put_in_known(nir_builder *b, nir_intrinsic_instr *load, void *data)
@@ -1094,16 +1247,70 @@ put_in_known(nir_builder *b, nir_intrinsic_instr *load, void *data)
 	/* (a number that nobody takes is nought whatever the buffer has, so that nothing depends on it) */
 	nir_const_value numbers[NIR_MAX_VEC_COMPONENTS] = { 0 };
 	const nir_component_mask_t taken = nir_def_components_read(&load->def);
+	nir_component_mask_t moves = 0;
 	for (unsigned c = 0; c < load->def.num_components; c++) {
-		if (taken & 1u << c)
-			numbers[c].u32 = known_word(known, bit, at + 4 * c, &k->used);
+		if (!(taken & 1u << c))
+			continue;
+		numbers[c].u32 = known_word(known, bit, at + 4 * c, &k->used);
+		if (known_moves(k->options, k->fragment, known, bit, at + 4 * c)) {
+			moves |= 1u << c;
+			continue;
+		}
+		/* (likewise a half that nobody takes) */
+		const uint64_t byte = at + 4 * c - known->offset, word = bit + byte / 4;
+		const unsigned halves = byte % 4 != 0 || k->halves == NULL ? 3 : halves_taken(nir_get_scalar(&load->def, c), 4);
+		numbers[c].u32 &= (halves & 1 ? 0xffffu : 0) | (halves & 2 ? 0xffff0000u : 0);
+		for (unsigned h = 0; k->halves != NULL && h < 2; h++) {
+			for (uint64_t w = word; w <= word + (byte % 4 != 0) && w < 32 * V3DC_USED_WORDS; w++)
+				k->halves->of[h][w / 32] |= (halves >> h & 1u) << w % 32;
+		}
 	}
 	b->cursor = nir_before_instr(&load->instr);
-	nir_def_replace(&load->def, nir_build_imm(b, load->def.num_components, 32, numbers));
+	if (moves == 0) {
+		nir_def_replace(&load->def, nir_build_imm(b, load->def.num_components, 32, numbers));
+		return true;
+	}
+	nir_def *parts[NIR_MAX_VEC_COMPONENTS];
+	for (unsigned c = 0; c < load->def.num_components; c++) {
+		const uint64_t word = bit + (at + 4 * c - known->offset) / 4;
+		if (moves & 1u << c)
+			k->moved.words[word / 32] |= 1u << word % 32;
+		parts[c] = moves & 1u << c ? moving_word(b, (unsigned)word) : nir_imm_int(b, (int)numbers[c].u32);
+	}
+	nir_def_replace(&load->def, nir_vec(b, parts, load->def.num_components));
 	return true;
 }
 
-/* 0 / x, where x is known but for its reciprocal (nir_shader.only_alike): that is finite and has x's sign, however it is rounded. A curve that begins at 0 has it. */
+/* Whether a float is from 0 to 1 for certain, and neither -0 nor what is no number: what is cut to that (of both the V3D makes 0 there, a 7.1.10 at least), one of two truths,
+ * a product of two such or one of them, and a half made of one or one made of a half */
+static bool
+is_a_share(nir_scalar s, unsigned most)
+{
+	s = nir_scalar_chase_movs(s);
+	if (nir_scalar_is_const(s))
+		return (s.def->bit_size == 32 && nir_scalar_as_uint(s) <= 0x3f800000) || (s.def->bit_size == 16 && nir_scalar_as_uint(s) <= 0x3c00);
+	if (most == 0 || !nir_scalar_is_alu(s))
+		return false;
+	const nir_op op = nir_scalar_alu_op(s);
+	switch (op) {
+	case nir_op_fsat: case nir_op_b2f32:
+		return s.def->bit_size == 32;
+	case nir_op_f2f16: case nir_op_f2f32:
+		return is_a_share(nir_scalar_chase_alu_src(s, 0), most - 1);
+	case nir_op_u2u16: { /* a half out of the wider register that it was handed on in */
+		const nir_scalar wide = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+		return nir_scalar_is_alu(wide) && nir_scalar_alu_op(wide) == nir_op_u2u32 && nir_scalar_chase_alu_src(wide, 0).def->bit_size == 16
+			&& is_a_share(nir_scalar_chase_alu_src(wide, 0), most - 1);
+	}
+	case nir_op_fmul: case nir_op_bcsel:
+		return is_a_share(nir_scalar_chase_alu_src(s, op == nir_op_bcsel ? 1 : 0), most - 1) && is_a_share(nir_scalar_chase_alu_src(s, op == nir_op_bcsel ? 2 : 1), most - 1);
+	default:
+		return false;
+	}
+}
+
+/* 0 * x, where x is a share: 0, with the sign of that 0. And 0 / x, where x is known but for its reciprocal (nir_shader.only_alike): that is finite and has x's sign, however it is rounded. A curve that
+ * begins at 0 has it. */
 static bool
 nought_products(nir_builder *b, nir_alu_instr *alu, void *data)
 {
@@ -1115,7 +1322,12 @@ nought_products(nir_builder *b, nir_alu_instr *alu, void *data)
 		for (unsigned c = 0; c < alu->def.num_components && all; c++) {
 			const nir_scalar nought = nir_scalar_chase_alu_src(nir_get_scalar(&alu->def, c), k);
 			const nir_scalar other = nir_scalar_chase_movs(nir_scalar_chase_alu_src(nir_get_scalar(&alu->def, c), !k));
-			if (!nir_scalar_is_const(nought) || nir_scalar_as_float(nought) != 0 || !nir_scalar_is_alu(other) || nir_scalar_alu_op(other) != nir_op_frcp) {
+			all = nir_scalar_is_const(nought) && nir_scalar_as_float(nought) == 0;
+			if (all && is_a_share(other, 6)) {
+				noughts[c].u32 = nir_scalar_as_uint(nought);
+				continue;
+			}
+			if (!all || !nir_scalar_is_alu(other) || nir_scalar_alu_op(other) != nir_op_frcp) {
 				all = false;
 				break;
 			}
@@ -1237,14 +1449,16 @@ without_noughts(nir_shader *nir)
  * can. So what is read only in a way that is never gone is not looked at, and is not among what this returns: that the programs
  * depend on it. A list with room for four items in a buffer that draws share has one item of this draw, and then what is another's. */
 static struct v3dc_used
-specialise(nir_shader *nir, const struct v3dc_options *options, bool fragment, struct v3dc_used used)
+specialise(nir_shader *nir, const struct v3dc_options *options, bool fragment, struct v3dc_used used, struct known_halves *halves, struct v3dc_used *moved)
 {
-	struct known_buffers k = { .options = options, .fragment = fragment, .used = used };
+	struct known_buffers k = { .options = options, .fragment = fragment, .used = used, .halves = halves };
 	bool any = false;
 	for (uint32_t i = 0; i < options->known_count && i < V3DC_KNOWN; i++)
 		any |= options->known[i].fragment == fragment;
 	if (!any)
 		return k.used;
+	static const struct v3dc_used none;
+	const bool moves = moved != NULL && memcmp(&options->fragment_moves, &none, sizeof(none)) != 0;
 	bool progress;
 	int rounds;
 deeper:
@@ -1259,6 +1473,8 @@ deeper:
 		if (nir->constant_data_size != 0)
 			NIR_PASS(progress, nir, tables_known);
 		NIR_PASS(progress, nir, nir_opt_constant_folding);
+		if (moves)
+			progress |= moving_turned(nir);
 		NIR_PASS(progress, nir, nir_opt_dead_cf);
 		NIR_PASS(progress, nir, nir_opt_remove_phis);
 		NIR_PASS(progress, nir, nir_opt_dce);
@@ -1274,6 +1490,8 @@ deeper:
 		NIR_PASS(progress, nir, nir_opt_remove_phis);
 		NIR_PASS(progress, nir, nir_opt_dce);
 		NIR_PASS(progress, nir, nir_opt_constant_folding);
+		if (moves)
+			progress |= moving_turned(nir);
 		NIR_PASS(progress, nir, nir_opt_algebraic);
 		NIR_PASS(progress, nir, nir_opt_dead_cf);
 		NIR_PASS(progress, nir, nir_opt_cse);
@@ -1282,6 +1500,8 @@ deeper:
 		k.depth = k.least;
 		goto deeper;
 	}
+	if (moved != NULL)
+		*moved = k.moved;
 	return k.used;
 }
 
@@ -1352,7 +1572,7 @@ lookups_of(nir_shader *s)
 
 /* What of `allowed` a vertex or a fragment function does not heed. It is in no name of theirs: with another one a large function would be translated twice, held
  * twice and kept twice, for a pipeline and for v3dc_function_keys(). */
-#define KERNELS_ALONE (V3DC_FOLDS | V3DC_PRINTS | V3DC_TRAPS | V3DC_KERNELS_AHEAD | V3DC_FIRST_ORDER | V3DC_STREAMS \
+#define KERNELS_ALONE (V3DC_LATE | V3DC_ENDS_AS_WRITTEN | V3DC_FOLDS | V3DC_PRINTS | V3DC_TRAPS | V3DC_KERNELS_AHEAD | V3DC_FIRST_ORDER | V3DC_STREAMS \
 		       | V3DC_TABLES_AS_WRITTEN | V3DC_HALVES_AS_WRITTEN | V3DC_ROUNDS_AS_WRITTEN | V3DC_DIVISIONS_AS_WRITTEN | V3DC_ZEROS_AS_WRITTEN | V3DC_NARROW_AS_WRITTEN \
 		       | V3DC_FIRST_SCHEDULE | V3DC_ROWS_AS_WRITTEN) /* (the last one: whoever puts instructions in order asks the options) */
 
@@ -3582,6 +3802,50 @@ regions_of_program(nir_shader *function, const struct v3d_prog_data *data)
 	return regions;
 }
 
+/* ---- known numbers that come late (V3DC_LATE) ---- */
+
+struct late {
+	const struct v3dc_options *options;
+	struct v3dc_used used;
+	struct known_halves halves;
+};
+
+/* Called by Mesa's compiler when it has done with the arithmetic (nir_shader.when_settled). Before this everything was as in the program for any numbers. From here on no float is
+ * calculated in another order or grouping than it is now, whatever the function allows: the numbers go in, what sums, products and comparisons give of them is worked out, and what nobody
+ * takes then is left out. */
+static void
+put_in_late(nir_shader *s, void *compile, void *data)
+{
+	struct late *late = data;
+	NIR_PASS(_, s, nir_shader_alu_pass, make_exact, nir_metadata_all, s);
+	if (late->options->known_count == 0)
+		return;
+	/* (of a whole dot product a rule leaves out what a known 0 is multiplied by, and that may be infinite) */
+	NIR_PASS(_, s, nir_lower_alu_to_scalar, calculates_floats, NULL);
+	s->only_alike = 2;
+	late->used = specialise(s, late->options, true, late->used, &late->halves, NULL);
+	without_noughts(s);
+	v3d_optimize_nir(compile, s);
+	for (bool more = true; more;) { /* and once more what turns a + -b into a - b, as before */
+		more = false;
+		NIR_PASS(more, s, nir_opt_algebraic_late);
+		NIR_PASS(_, s, nir_opt_constant_folding);
+		NIR_PASS(_, s, nir_opt_copy_prop);
+		NIR_PASS(_, s, nir_opt_dce);
+		NIR_PASS(_, s, nir_opt_cse);
+	}
+	NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL);
+	for (bool more = true; more;) {
+		more = false;
+		NIR_PASS(more, s, nir_opt_copy_prop);
+		NIR_PASS(more, s, nir_opt_dce);
+		NIR_PASS(more, s, nir_opt_cse);
+		NIR_PASS(more, s, nir_opt_constant_folding);
+		NIR_PASS(more, s, nir_opt_dead_cf);
+		NIR_PASS(more, s, nir_opt_remove_phis);
+	}
+}
+
 struct v3dc_pipeline *
 v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void *fragment_bitcode, size_t fragment_bytes,
 		     const struct v3dc_options *options)
@@ -3610,7 +3874,19 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 	uint64_t took[5] = { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
 	/* a pipeline made for each content of its buffers: its two functions read once (what they are read from, and how) */
 	const bool exactly = (options->allowed & V3DC_EXACTLY) != 0; /* (what a kept function was tidied up with is not exact) */
-	const bool per_content = options->known_count != 0 && !exactly;
+	const bool late = (options->allowed & V3DC_LATE) != 0 && !exactly; /* (nor is it what the program for any numbers was made of) */
+	static const struct v3dc_used none;
+	if ((exactly || late) && memcmp(&options->fragment_moves, &none, sizeof(none)) != 0) {
+		snprintf(out->error, sizeof(out->error), "a program that gets its known numbers late gets all of them: fragment_moves is not for it");
+		return out;
+	}
+	struct late numbers_late = { .options = options };
+	const bool per_content = options->known_count != 0 && !exactly && !late;
+	if (late && (options->fragment_way & (WAY_KNOWN | WAY_ROUNDED)) != WAY_KNOWN) {
+		snprintf(out->error, sizeof(out->error), "%s", (options->fragment_way & WAY_KNOWN) == 0 ? "nobody says how the program was made that known numbers are to be put into"
+			 : "the program has constants that the processor has made half floats: the GPU may round them in another way");
+		return out;
+	}
 	struct air_patch patch_room;
 	const struct air_patch *patch = patch_of(&options->patch, &patch_room);
 	const unsigned both = (options->views ? AIR_VIEWS : 0) | (options->patch.kind != V3DC_PATCH_NONE ? AIR_PATCHES : options->corners != 0 ? AIR_CORNERS : 0)
@@ -3698,8 +3974,8 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 	if (exactly) {
 		fragment.nir->only_alike = 1;
 		NIR_PASS(_, fragment.nir, nir_shader_alu_pass, make_exact, nir_metadata_all, fragment.nir);
-	} else {
-		out->fragment_used = specialise(fragment.nir, options, true, fragment_used);
+	} else if (!late) {
+		out->fragment_used = specialise(fragment.nir, options, true, fragment_used, NULL, &out->fragment_moves);
 	}
 	const uint32_t fragment_far = far_buffers(fragment.nir, &out->fragment_keeps);
 	nothing_in(fragment.nir, options->fragment_mixing.unset);
@@ -3723,7 +3999,7 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 		}                                                                                  \
 		own_vertex = true;                                                                 \
 		if (!specialised)                                                                  \
-			vertex_used = specialise(vertex.nir, options, false, vertex_used);         \
+			vertex_used = specialise(vertex.nir, options, false, vertex_used, NULL, NULL); \
 		if (!specialised) {                                                                \
 			vertex_far = far_buffers(vertex.nir, &vertex_keeps);                       \
 			nothing_in(vertex.nir, options->vertex_mixing.unset);                      \
@@ -3860,7 +4136,7 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 	fs_key.f32_color_rb = floats & ~halved;
 	/* Only now, as how many digits a texture gives and a target gets goes by what the function does with the numbers: it is to be what it is without known ones */
 	const bool numbers = exactly && options->known_count != 0;
-	if (exactly && takes_bits(fragment.nir)) {
+	if ((exactly || late) && takes_bits(fragment.nir)) {
 		snprintf(out->error, sizeof(out->error), "%s takes a calculated float for a whole number: it cannot be made to give the same bits", fragment.name);
 		goto done;
 	}
@@ -3870,18 +4146,31 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 		/* (of a whole dot product a rule leaves out what a known 0 is multiplied by, and that may be infinite) */
 		NIR_PASS(_, fragment.nir, nir_lower_alu_to_scalar, calculates_floats, NULL);
 		fragment.nir->only_alike = 2;
-		out->fragment_used = specialise(fragment.nir, options, true, fragment_used);
+		out->fragment_used = specialise(fragment.nir, options, true, fragment_used, &numbers_late.halves, NULL);
 		without_noughts(fragment.nir);
 	}
+	const bool moves = memcmp(&out->fragment_moves, &none, sizeof(none)) != 0;
+	if (moves)
+		fragment.nir->when_settled = moving_settled;
+	if (late) {
+		fragment.nir->when_settled = put_in_late;
+		fragment.nir->settled_data = &numbers_late;
+	}
+	/* The values are numbered anew. How many there have ever been goes by the way that the function was made for its contents, and that goes by words too that do not count (known_copy() gives up at some); the
+	 * limit below is one for those that there are. So the same function always gets the same program */
+	if (per_content)
+		nir_index_ssa_defs(nir_shader_get_entrypoint(fragment.nir));
 	/* Contents that differ often come to the same function: a count that is only compared with others. One program is enough for them. */
 	uint64_t fragment_name[2];
 	const struct v3dc_reach fragment_puts = fragment.elsewhere ? reach_of(fragment.nir, true) : (struct v3dc_reach){ 0 };
 	const struct v3dc_reach fragment_takes = reach_of_copy(fragment.nir, false);
 	const bool named = per_content && !options->print && name_of_nir(fragment.nir, &fs_key, sizeof(fs_key), options->gpu_patch, fragment_name);
 	if (named) {
-		/* (which targets have 8 bits, not only whether one has: the tidied way may give one 16-bit floats that the key says nothing of) */
-		const uint32_t how[3] = { options->targets.unorm8 & fs_key.cbufs, options->fragment_near, fragment.optional };
+		/* (which targets have 8 bits, not only whether one has: the tidied way may give one 16-bit floats that the key says nothing of. And what is allowed is one for a process, but not for a tool) */
+		const uint32_t how[6] = { options->targets.unorm8 & fs_key.cbufs, options->fragment_near, fragment.optional, options->allowed, floats, fragment.own_sampler_count };
 		digest(fragment_name, how, sizeof(how));
+		/* The samplers that a function has written in itself: its instructions only have their numbers, and carried_of() asks how they look */
+		digest(fragment_name, fragment.own_samplers, sizeof(fragment.own_samplers));
 	}
 	if (!named || !kept_program_of(fragment_name, &fs)) {
 		/* A colour may be a texture's only once it is clear that a branch is never taken: a program may have one whose
@@ -3910,16 +4199,24 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 		}
 		struct v3dc_options quiet = *options;
 		quiet.print = false;
-		struct beside *const other = other_fragment != NULL ? begin_beside(compiler, &quiet, &other_key, sizeof(other_key), other_fragment, "fragments") : NULL;
-		bool made = compile(compiler, &fs_key.base, fragment.nir, &quiet, "fragments", &fs, out->error);
+		const bool tidied_alone = late && (options->fragment_way & WAY_TIDIED) != 0; /* (the one of the two that the other program is of) */
+		if (tidied_alone && other_fragment == NULL) {
+			snprintf(out->error, sizeof(out->error), "%s has only one way", fragment.name);
+			goto done;
+		}
+		struct beside *const other = other_fragment != NULL && !late ? begin_beside(compiler, &quiet, &other_key, sizeof(other_key), other_fragment, "fragments") : NULL;
+		bool made = compile(compiler, tidied_alone ? &other_key.base : &fs_key.base, tidied_alone ? other_fragment : fragment.nir, &quiet, "fragments", &fs, out->error);
 		if (made)
-			fs.short_textures = short_textures;
+			fs.short_textures = tidied_alone ? textures : short_textures;
+		if (made && tidied_alone)
+			fs.ahead = beyond;
 		if (other != NULL) {
 			struct compiled tidied;
 			char unsaid[sizeof(out->error)];
 			if (finish_beside(other, true, &tidied, unsaid) && (!made || is_better(&tidied, &fs))) {
 				drop(&fs);
 				fs = tidied;
+				fs.way |= WAY_TIDIED;
 				fs.short_textures = textures;
 				fs.ahead = beyond;
 				made = true;
@@ -3931,14 +4228,24 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 			goto done;
 		out->error[0] = 0;
 		fs.regions = regions_of_program(other_fragment != NULL ? other_fragment : settled != NULL ? settled : fragment.nir, fs.data);
+		if (!alone && patch == NULL)
+			carried_of(other_fragment != NULL ? other_fragment : settled != NULL ? settled : fragment.nir, &fragment, &fs.carried);
+		if (options->samples <= 1 && !fs_key.sample_alpha_to_coverage)
+			still_of(other_fragment != NULL ? other_fragment : settled != NULL ? settled : fragment.nir, handed_as, fs.data, &fs.still);
 		if (options->print) {
 			print_program(&fs, fragment.name, "fragments", options);
 			if (fs.regions != NULL)
 				print_regions(stdout, fragment.name, fs.regions);
 		}
+		fs.moves = moves;
 		if (named)
 			keep_program(fragment_name, &fs);
 	}
+	if (late)
+		out->fragment_used = numbers_late.used;
+	memcpy(out->fragment_lower, numbers_late.halves.of[0], sizeof(out->fragment_lower));
+	memcpy(out->fragment_upper, numbers_late.halves.of[1], sizeof(out->fragment_upper));
+	out->fragment_way = late ? options->fragment_way : fs.way;
 	const struct v3d_fs_prog_data *f = (const void *)fs.data;
 	took[3] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 	bool sizes_points = false;      /* the function has a point's size among its outputs */
@@ -3974,6 +4281,8 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 		}
 	}
 	uint64_t bin_name[2] = { name[0], name[1] };
+	if (fs.carried.count != 0)      /* (what sorts takes nothing of it) */
+		digest(name, &fs.carried, sizeof(fs.carried));
 	digest(name, &vs_key, sizeof(vs_key));
 	digest(bin_name, &bin_key, sizeof(bin_key));
 	const bool kept_vs = kept_program_of(name, &vs), kept_bin = kept_program_of(bin_name, &bin);
@@ -4005,6 +4314,7 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 			goto done;
 		}
 		const struct v3dc_reach finds = vertex.elsewhere ? reach_of(vertex.nir, false) : none;
+		const bool carries = carry(vertex.nir, &fs.carried);
 		uint64_t same[2];
 		const bool named = knows_vertex && !options->print && name_of_nir(vertex.nir, &vs_key, sizeof(vs_key), options->gpu_patch, same);
 		const bool found = named && kept_program_of(same, &vs);
@@ -4019,6 +4329,7 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 		vs.puts = puts;
 		vs.takes = takes;
 		vs.finds = finds;
+		vs.carries = carries;
 		if (named && !found)
 			keep_program(same, &vs);
 		keep_program(name, &vs);
@@ -4109,6 +4420,8 @@ v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void
 	out->fragment_ahead = fs.ahead;
 	if (fs.regions != NULL)
 		out->fragment_regions = *fs.regions;
+	out->carried = vs.carries ? fs.carried.textures : 0;
+	out->fragment_still = fs.still;
 	out->xy_granularity = device.clipper_xy_granularity;
 	out->writes_z = f->writes_z;
 	out->disable_early_z = f->disable_ez;

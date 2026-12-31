@@ -17,10 +17,12 @@
 #import <stdatomic.h>
 #import "BroadcomV3D71Interface.h"
 #import <pthread.h>
+#import <sys/sysctl.h>
+#import <unistd.h>
 #import "softgpu.h"
 
 enum : uint32_t { kService = 0x5f71, kConnection = 0x5f7101, kPage = 16384, kFirst = 0x100000, kMost = 1u << 16 };
-static struct { uint64_t bytes; mach_vm_address_t host; uint32_t address; BOOL own, cached; mach_port_t stored; uint32_t *pages; } s_memory[kMost]; // by handle; `cached`: a program's memory, which the CPU caches (that of some surfaces it does not: nothing here tells); `stored`: those caches are in the memory since the last job; `pages`: with V3DSOFTCACHES
+static struct { uint64_t bytes; mach_vm_address_t host; uint32_t address; BOOL own, cached; mach_port_t stored; uint32_t *pages; uint8_t *clean, *wrote; } s_memory[kMost]; // by handle; `cached`: a program's memory, which the CPU caches (that of some surfaces it does not: nothing here tells); `stored`: those caches are in the memory since the last job; `pages`: with V3DSOFTCACHES
 static NSLock *s_lock;
 static _Atomic unsigned s_jobs, s_failed, s_moves, s_refused;
 uint32_t softCopyTakes(const struct BroadcomV3D71Move *move); // copytakes.cpp
@@ -58,6 +60,43 @@ static const char *failsAt(unsigned number)
         said = said != NULL ? said + 1 : NULL;
     }
     return NULL;
+}
+
+/// For tools/fill.m: from now on each pass without a draw fails, in one of the ways above ("none", "late", "full"); NULL: none does. Such a pass copies a texture for sampling. And how many have
+static const char *_Atomic s_failsBringing;
+static _Atomic unsigned s_failedBringing;
+__attribute__((visibility("default"))) void softFailsBringing(const char *how)
+{
+    s_failsBringing = how;
+}
+
+__attribute__((visibility("default"))) unsigned softFailedBringing(void)
+{
+    return s_failedBringing;
+}
+
+/// For tools/again.m: the next `many` jobs end at an address without memory, each at another one
+static _Atomic unsigned s_faults;
+__attribute__((visibility("default"))) void softFaults(unsigned many)
+{
+    s_faults = many;
+}
+
+/// For tools/fill.m: the limits that passes asked for: how many without a draw asked for 200 ms and no low rank, and how many for something else; how many with draws left it to the kext, and how many did not;
+/// and how many without a draw left it to the kext: those that only clear, and of which a draw was left out
+static _Atomic unsigned s_limits[5];
+__attribute__((visibility("default"))) void softLimits(unsigned counts[5])
+{
+    for (int k = 0; k < 5; k++) {
+        counts[k] = s_limits[k];
+    }
+}
+
+static void noteLimit(const struct BroadcomV3D71Draw *draw)
+{
+    const uint32_t most = draw->milliseconds & ~(uint32_t)kBroadcomV3D71RankMask, rank = draw->milliseconds & kBroadcomV3D71RankMask;
+    const BOOL drawn = draw->binEnd - draw->binStart > 32;
+    s_limits[drawn ? 2 + (most != 0) : most == 0 ? 4 : !(most == 200 && (rank == kBroadcomV3D71RankOrdinary || rank == kBroadcomV3D71RankHigh))]++;
 }
 
 /// How many there were, for tools that set the numbers of those that are to fail as they go
@@ -228,12 +267,21 @@ static BOOL refusesNow(void)
 
 #pragma mark The processor's caches
 
+/// V3DSOFTPARTS=0: as a kext that has the caches of all of the memory written out, and of no part
+static BOOL takesParts(void)
+{
+    static BOOL takes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ takes = getenv("V3DSOFTPARTS") == NULL || atoi(getenv("V3DSOFTPARTS")) != 0; });
+    return takes;
+}
+
 /// V3DSOFTCACHES=1: the GPU does not see the processor's caches, as on a Raspberry Pi 5. A program's own memory (kBroadcomV3D71WrapMemory) is there twice: what the program sees, and what the GPU reads and writes.
 /// Only kBroadcomV3D71Sync brings one to the other, in lines of 64 bytes: what the program has changed since the last time goes over what is in memory, and with kBroadcomV3D71SyncFlush it sees the memory again. So it is
 /// in the worst case on a Pi, where a line may leave the caches by itself at any time: whoever forgets to ask for it reads what is old, or has what is old written over the GPU's work.
 /// Surfaces that the program reaches past the caches, as WindowServer makes them, are there once: the plug-in asks each surface that it takes (uncachedMode()).
 /// Not with V3DCACHED, whose copies the plug-in brings out of the caches itself with an instruction that nobody sees here: V3DCACHED=2 is the test for those.
-/// 2: planted: a flush only stores.
+/// 2: planted: a flush only stores. V3DSOFTPARTS=0: the kext is one that does not take a part of the memory for that.
 struct Page { uint64_t object, offset; uint8_t *gpu, *seen; uint32_t users; }; // by the page itself, which may be mapped at several places; `seen`: what the program saw when the two were the same last
 static struct Page *s_cachedPages; static uint32_t s_cachedCount, s_cachedRoom;
 static int caches(void)
@@ -276,6 +324,13 @@ static BOOL isUncached(mach_vm_address_t host)
     return NO;
 }
 
+/// What the program has there now, by one look: another program may write there at any time. What is behind keeps the compiler from looking there once more in the place of `to`: it knows of no other program
+static void lookOnce(uint8_t *to, const uint8_t *host, size_t bytes)
+{
+    memcpy(to, host, bytes);
+    __asm__ volatile("" : : "r"(to) : "memory");
+}
+
 static struct Page *pageAt(mach_vm_address_t host)
 {
     struct vm_page_info_basic info;
@@ -305,21 +360,25 @@ static struct Page *pageAt(mach_vm_address_t host)
         none = &s_cachedPages[s_cachedCount++];
     }
     *none = (struct Page){.object = info.object_id, .offset = (uint64_t)info.offset, .gpu = malloc(kPage), .seen = malloc(kPage)};
-    memcpy(none->gpu, (const void *)host, kPage); // (the kext brings all of it to memory when it takes it)
-    memcpy(none->seen, (const void *)host, kPage);
+    lookOnce(none->gpu, (const uint8_t *)host, kPage); // (the kext brings all of it to memory when it takes it)
+    memcpy(none->seen, none->gpu, kPage);
     return none;
 }
 
-static void syncPage(struct Page *p, uint8_t *host, BOOL forgets)
+/// The lines from `first` to `end` of a page
+static void syncPage(struct Page *p, uint8_t *host, uint32_t first, uint32_t end, BOOL forgets)
 {
-    for (uint32_t k = 0; k < kPage; k += 64) {
-        if (memcmp(host + k, p->seen + k, 64) != 0) { // the program wrote there
-            memcpy(p->gpu + k, host + k, 64);
+    for (uint32_t k = first; k < end; k += 64) {
+        uint8_t line[64]; // (with a look for `gpu` and one more for `seen` what came between the two was taken for brought, and never was)
+        lookOnce(line, host + k, 64);
+        if (memcmp(line, p->seen + k, 64) != 0) { // the program wrote there
+            memcpy(p->gpu + k, line, 64);
         }
-        if (forgets && memcmp(host + k, p->gpu + k, 64) != 0) {
-            memcpy(host + k, p->gpu + k, 64);
+        if (forgets && memcmp(line, p->gpu + k, 64) != 0) {
+            memcpy(line, p->gpu + k, 64);
+            memcpy(host + k, line, 64);
         }
-        memcpy(p->seen + k, host + k, 64);
+        memcpy(p->seen + k, line, 64);
     }
 }
 
@@ -331,7 +390,7 @@ static uint32_t *mapPages(uint32_t address, mach_vm_address_t host, uint64_t who
         struct Page *const p = pageAt(host + k);
         numbers[k / kPage] = (uint32_t)(p - s_cachedPages);
         p->users++;
-        syncPage(p, (uint8_t *)host + k, YES);
+        syncPage(p, (uint8_t *)host + k, 0, kPage, YES);
         softgpu_map(address + (uint32_t)k, p->gpu, kPage);
     }
     return numbers;
@@ -347,6 +406,197 @@ static void unmapPages(uint32_t *numbers, uint64_t whole)
         }
     }
     free(numbers);
+}
+
+#pragma mark The rule for a job and the processor's caches
+
+/// With V3DSOFTCACHES also: of a program's memory that the processor caches each line of 64 bytes that the tiles of a pass load or store has been written out for it, by the thread that runs the job and since its last one; and
+/// each that they store is flushed once more after it, before that thread runs the next one. Whoever breaks that ends the program here, also where the pixels are the same by chance. (What programs read and write is not
+/// looked at: for that the driver has the caches written out once for a command buffer.)
+/// (A pass of several layers asks once, and runs a job for each: what was asked for is good until its thread asks for something again.)
+struct Ask { uint32_t handle; mach_port_t by; BOOL used; uint64_t first, end; };  // bytes, of whole lines; `used`: a job has run since
+struct Owed { uint32_t handle; mach_port_t by; unsigned job; uint8_t *lines; };   // a bit for each line that the job has written and that nobody has flushed
+static struct Ask s_asked[4096]; static uint32_t s_askedCount; // the last ones
+static struct Owed s_owed[4096]; static uint32_t s_owedCount;
+static _Atomic uint64_t s_syncs, s_synced;
+/// How often the caches of a program's memory were written out, and how many bytes in all
+__attribute__((visibility("default"))) void softSynced(uint64_t *times, uint64_t *bytes)
+{
+    *times = s_syncs;
+    *bytes = s_synced;
+}
+
+static void setLines(uint8_t *lines, uint64_t first, uint64_t end, BOOL on)
+{
+    for (uint64_t k = first / 64; k < end / 64; k++) {
+        lines[k / 8] = (uint8_t)(on ? lines[k / 8] | 1u << k % 8 : lines[k / 8] & ~(1u << k % 8));
+    }
+}
+
+/// The first byte of the first line that is set, or UINT64_MAX
+static uint64_t firstLine(const uint8_t *lines, uint64_t bytes)
+{
+    for (uint64_t k = 0; k < bytes / 512; k++) {
+        if (lines[k] != 0) {
+            return 64 * (8 * k + (uint64_t)__builtin_ctz(lines[k]));
+        }
+    }
+    return UINT64_MAX;
+}
+
+static _Noreturn void breaksTheRule(const char *what, unsigned job, uint32_t handle, uint64_t at)
+{
+    fflush(NULL);
+    fprintf(stderr, "soft: THE CACHES: job %u %s: byte %llu of %llu of a program's memory (handle %u)\n", job, what, at, s_memory[handle].bytes, handle);
+    _exit(1);
+}
+
+/// What a thread's last job wrote has been flushed; `by` 0: whoever's; `handle` 0: wherever. With the lock
+static void owesNothing(mach_port_t by, uint32_t handle)
+{
+    for (uint32_t i = 0; i < s_owedCount; i++) {
+        const struct Owed *o = &s_owed[i];
+        if ((by == 0 || o->by == by) && (handle == 0 || o->handle == handle)) {
+            breaksTheRule("stored tiles there, and nobody had the caches flushed after it", o->job, o->handle, firstLine(o->lines, s_memory[o->handle].bytes));
+        }
+    }
+}
+
+static void owesNothingAtTheEnd(void)
+{
+    [s_lock lock];
+    const BOOL some = s_owedCount != 0;
+    [s_lock unlock];
+    if (some) { // (a job may have ended just now)
+        usleep(300000);
+        [s_lock lock];
+        owesNothing(0, 0);
+        [s_lock unlock];
+    }
+}
+
+static void beforeJob(void)
+{
+    const mach_port_t me = pthread_mach_thread_np(pthread_self());
+    owesNothing(me, 0);
+    for (uint32_t i = 0; i < s_askedCount; i++) {
+        struct Ask *a = &s_asked[i];
+        if (a->by == me) {
+            a->used = YES;
+            setLines(s_memory[a->handle].clean, a->first, a->end, YES);
+        }
+    }
+}
+
+static void afterJob(unsigned job)
+{
+    const mach_port_t me = pthread_mach_thread_np(pthread_self());
+    uint32_t at = 0;
+    if (softgpu_unclean(&at)) {
+        uint32_t h = 1;
+        while (h + 1 < kMost && (s_memory[h].clean == NULL || at - s_memory[h].address >= s_memory[h].bytes)) {
+            h++;
+        }
+        breaksTheRule("loaded tiles from there or stored them, and nobody had the caches written out before it", job, h, at - s_memory[h].address);
+    }
+    for (uint32_t i = 0; i < s_askedCount; i++) {
+        const struct Ask *a = &s_asked[i];
+        if (a->by == me) {
+            setLines(s_memory[a->handle].clean, a->first, a->end, NO);
+        }
+    }
+    for (uint32_t h = 1; h < kMost; h++) {
+        const uint64_t bytes = s_memory[h].bytes / 512;
+        if (s_memory[h].wrote == NULL || firstLine(s_memory[h].wrote, s_memory[h].bytes) == UINT64_MAX || s_owedCount == 4096) {
+            continue;
+        }
+        s_owed[s_owedCount] = (struct Owed){.handle = h, .by = me, .job = job, .lines = malloc(bytes)};
+        memcpy(s_owed[s_owedCount++].lines, s_memory[h].wrote, bytes);
+        memset(s_memory[h].wrote, 0, bytes);
+    }
+}
+
+/// Forgets what was asked for: of a handle, or of a thread for the jobs that it has run
+static void forgetAsks(uint32_t handle, mach_port_t usedBy)
+{
+    for (uint32_t i = 0; i < s_askedCount;) {
+        if (s_asked[i].handle == handle || (s_asked[i].used && s_asked[i].by == usedBy)) {
+            s_asked[i] = s_asked[--s_askedCount];
+        } else {
+            i++;
+        }
+    }
+}
+
+/// kBroadcomV3D71Sync: all of the memory, or the whole lines of 64 bytes in which a part of it lies. (Worked out here once more: the kext's own way is V3DCaches::wholeLines().) With the lock
+static kern_return_t syncs(const uint64_t *in, uint32_t inputs)
+{
+    if ((inputs != 2 && (inputs != 4 || !takesParts())) || in[0] >= kMost || s_memory[in[0]].bytes == 0 || in[1] > kBroadcomV3D71SyncFlush) {
+        return kIOReturnBadArgument;
+    }
+    const uint32_t h = (uint32_t)in[0];
+    const uint64_t all = s_memory[h].bytes;
+    uint64_t first = 0, end = all;
+    if (inputs == 4) {
+        if (in[2] > all || in[3] > all - in[2]) {
+            fflush(NULL);
+            fprintf(stderr, "soft: THE CACHES: %llu bytes from %llu on were to be written out of memory of %llu (handle %u)\n", in[3], in[2], all, h);
+            _exit(1); // the kext refuses it, and nothing would be written out
+        }
+        first = in[2] & ~63ull;
+        end = in[3] == 0 ? first : (in[2] + in[3] + 63) & ~63ull;
+    }
+    s_syncs++;
+    s_synced += s_memory[h].cached ? end - first : 0;
+    const BOOL flushes = in[1] == kBroadcomV3D71SyncFlush;
+    const mach_port_t me = pthread_mach_thread_np(pthread_self());
+    if (!flushes && end - first == all) {
+        s_memory[h].stored = me; // by who: another thread's job says nothing of it
+    }
+    if (s_memory[h].pages == NULL) {
+        return KERN_SUCCESS; // one memory for both
+    }
+    for (uint64_t k = first / kPage * kPage; k < end; k += kPage) {
+        syncPage(&s_cachedPages[s_memory[h].pages[k / kPage]], (uint8_t *)s_memory[h].host + k, first > k ? (uint32_t)(first - k) : 0, end - k < kPage ? (uint32_t)(end - k) : kPage, flushes && caches() != 2);
+    }
+    forgetAsks(0, me);
+    BOOL after = NO;
+    for (uint32_t i = 0; flushes && i < s_owedCount;) {
+        struct Owed *o = &s_owed[i];
+        if (o->by != me || o->handle != h) {
+            i++;
+            continue;
+        }
+        after = YES;
+        setLines(o->lines, first, end, NO);
+        if (firstLine(o->lines, all) == UINT64_MAX) {
+            free(o->lines);
+            *o = s_owed[--s_owedCount];
+        } else {
+            i++;
+        }
+    }
+    if (!after && end != first) { // for the job that comes
+        if (s_askedCount == 4096) {
+            memmove(s_asked, s_asked + 1, sizeof(s_asked) - sizeof(s_asked[0]));
+            s_askedCount--;
+        }
+        s_asked[s_askedCount++] = (struct Ask){.handle = h, .by = me, .first = first, .end = end};
+    }
+    return KERN_SUCCESS;
+}
+
+/// The memory of this handle goes. With the lock
+static void forgetLines(uint32_t h)
+{
+    if (s_memory[h].clean == NULL) {
+        return;
+    }
+    owesNothing(0, h);
+    forgetAsks(h, 0);
+    softgpu_lines(s_memory[h].address, NULL, NULL, s_memory[h].bytes);
+    free(s_memory[h].clean);
+    free(s_memory[h].wrote);
 }
 
 /// `fresh`: nobody has written there yet
@@ -381,6 +631,13 @@ static kern_return_t memory(mach_vm_address_t host, uint64_t bytes, BOOL fresh, 
     s_memory[h].own = own;
     const BOOL twice = !fresh && caches() != 0 && !isUncached(host);
     s_memory[h].pages = twice ? mapPages(address, host - inside, whole) : NULL;
+    if (twice) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ atexit(owesNothingAtTheEnd); });
+        s_memory[h].clean = calloc(1, whole / 512);
+        s_memory[h].wrote = calloc(1, whole / 512);
+        softgpu_lines(address, s_memory[h].clean, s_memory[h].wrote, whole);
+    }
     twice ? (void)0 : softgpu_map(address, (void *)(host - inside), whole);
     out[0] = h;
     out[1] = address + inside;
@@ -388,10 +645,28 @@ static kern_return_t memory(mach_vm_address_t host, uint64_t bytes, BOOL fresh, 
     return KERN_SUCCESS;
 }
 
+/// For tools/again.m: the kext answers the next `many` who want to open it with `result`; and how often somebody wanted to
+static _Atomic unsigned s_noOpens, s_opens;
+static kern_return_t s_opensNot;
+__attribute__((visibility("default"))) void softNoOpens(unsigned many, kern_return_t result)
+{
+    s_opensNot = result;
+    s_noOpens = many;
+}
+__attribute__((visibility("default"))) unsigned softOpens(void)
+{
+    return s_opens;
+}
+
 static kern_return_t openService(io_service_t service, task_port_t task, uint32_t type, io_connect_t *connection)
 {
     if (service != kService) {
         return IOServiceOpen(service, task, type, connection);
+    }
+    s_opens++;
+    if (s_noOpens != 0) {
+        s_noOpens--;
+        return s_opensNot;
     }
     s_lock = s_lock ?: [NSLock new];
     *connection = kConnection;
@@ -408,6 +683,9 @@ static kern_return_t scalars(io_connect_t connection, uint32_t selector, const u
     if (connection != kConnection) {
         return IOConnectCallScalarMethod(connection, selector, in, inputs, out, outputs);
     }
+    if (selector == kBroadcomV3D71FreeBuffer && getenv("V3DSOFTFREES") != NULL) { // each giving back takes so many microseconds longer, as while a job runs (tools/notearly.sh)
+        usleep((useconds_t)atoi(getenv("V3DSOFTFREES")));
+    }
     [s_lock lock];
     kern_return_t result = KERN_SUCCESS;
     switch (selector) {
@@ -415,6 +693,7 @@ static kern_return_t scalars(io_connect_t connection, uint32_t selector, const u
     case kBroadcomV3D71WrapMemory: result = memory(in[0], in[1], NO, out); if (result == KERN_SUCCESS) { s_memory[out[0]].cached = YES; } break;
     case kBroadcomV3D71FreeBuffer:
         if (in[0] < kMost && s_memory[in[0]].bytes != 0) {
+            forgetLines((uint32_t)in[0]);
             softgpu_map(s_memory[in[0]].address, NULL, s_memory[in[0]].bytes);
             if (s_memory[in[0]].pages != NULL) {
                 unmapPages(s_memory[in[0]].pages, s_memory[in[0]].bytes);
@@ -425,21 +704,15 @@ static kern_return_t scalars(io_connect_t connection, uint32_t selector, const u
             memset(&s_memory[in[0]], 0, sizeof(s_memory[0]));
         }
         break;
-    case kBroadcomV3D71Sync: // one memory for both here, but with V3DSOFTCACHES
-        for (uint64_t k = 0; in[0] < kMost && s_memory[in[0]].pages != NULL && k < s_memory[in[0]].bytes; k += kPage) {
-            syncPage(&s_cachedPages[s_memory[in[0]].pages[k / kPage]], (uint8_t *)s_memory[in[0]].host + k, in[1] == kBroadcomV3D71SyncFlush && caches() != 2);
-        }
-        if (in[0] < kMost && in[1] == kBroadcomV3D71SyncStore) {
-            s_memory[in[0]].stored = pthread_mach_thread_np(pthread_self()); // by who: another thread's job says nothing of it
-        }
-        break;
+    case kBroadcomV3D71Sync: result = syncs(in, inputs); break;
     default: result = kIOReturnUnsupported;
     }
     [s_lock unlock];
     return result;
 }
 
-/// What a job is said to have taken: 1, or by V3DSOFTMICROS=<n>+<m>: n for the first one, and m more for each after it
+/// What a job is said to have taken: 1, or by V3DSOFTMICROS=<n>+<m>: n for the first one, and m more for each after it (or less, with 0 > m). Of a pass one of them is the sorting's, if there is more than one: as with a real one 0 for
+/// either half says that nobody knows
 static uint32_t microseconds(void)
 {
     static uint32_t first = 1, more;
@@ -454,12 +727,26 @@ static uint32_t microseconds(void)
     return first + more * atomic_fetch_add(&jobs, 1);
 }
 
+static uint64_t gFirstLine;
+static void linger(void)
+{
+    fprintf(stderr, "soft: ran %llu ms since the first line\n", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - gFirstLine) / 1000000);
+    usleep((useconds_t)atoi(getenv("V3DSOFTLINGER")) * 1000);
+}
+
 static kern_return_t structs(io_connect_t connection, uint32_t selector, const void *in, size_t bytes, void *out, size_t *room)
 {
     if (connection != kConnection) {
         return IOConnectCallStructMethod(connection, selector, in, bytes, out, room);
     }
-    if (selector == kBroadcomV3D71Log) { // V3DSOFTLOG=1: what comes to the kext for the kernel's log, and what is too long for it
+    if (selector == kBroadcomV3D71Log) { // V3DSOFTLOG=1: what comes to the kext for the kernel's log, and what is too long for it. V3DSOFTLOGMS=14: each line takes so long, as with a serial console.
+        // V3DSOFTLINGER=<ms>: at the program's end, how long it ran since the first line; then it waits so long for lines that are still to come
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            gFirstLine = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if (getenv("V3DSOFTLINGER") != NULL) { atexit(linger); }
+        });
+        if (getenv("V3DSOFTLOGMS") != NULL) { usleep((useconds_t)atoi(getenv("V3DSOFTLOGMS")) * 1000); }
         if (getenv("V3DSOFTLOG") != NULL) {
             fprintf(stderr, bytes > kBroadcomV3D71LogBytes ? "kernel: TOO LONG: %.*s\n" : "kernel: %.*s\n", (int)bytes, (const char *)in);
         }
@@ -470,7 +757,7 @@ static kern_return_t structs(io_connect_t connection, uint32_t selector, const v
                                                .physicalAddressBits = 36, .vertexBytes = 65536, .clockHertz = 960000000, .works = kBroadcomV3D71Works | kBroadcomV3D71KeepsApart
                                                    // V3DSOFTMOVES: the copy unit too; 2: that fails at its second copy; in the middle; planted mistakes: 3: takes one order for the other; 4: rows a pixel short; 5: too few rows
                                                    // of blocks; 6: says that it is through in the middle
-                                                   | (getenv("V3DSOFTMOVES") != NULL ? kBroadcomV3D71Moves : 0u) | (skips() ? kBroadcomV3D71SkipsTiles : 0u)
+                                                   | (getenv("V3DSOFTMOVES") != NULL ? kBroadcomV3D71Moves : 0u) | (skips() ? kBroadcomV3D71SkipsTiles : 0u) | (takesParts() ? kBroadcomV3D71SyncsParts : 0u)
                                                    // V3DOWNMEMORY=1: as the kext does. This Mac's CPU, which is the GPU here, reads that memory slowly
                                                    | (getenv("V3DOWNMEMORY") != NULL ? kBroadcomV3D71TakesOwnMemory : 0u)};
         memcpy(out, &info, sizeof(info));
@@ -502,7 +789,9 @@ static kern_return_t structs(io_connect_t connection, uint32_t selector, const v
                 move.height /= 2;
             }
         }
+        beforeJob();
         const bool good = takes == 0 && why[0] == 0 && softgpu_move(&move, why, sizeof(why)) && !(half && planted == 2);
+        afterJob(s_jobs + 1);
         s_moves += good;
         s_refused += takes != 0;
         [s_lock unlock];
@@ -528,7 +817,19 @@ static kern_return_t structs(io_connect_t connection, uint32_t selector, const v
     if (jobsFolder() != NULL) {
         softgpu_watch();
     }
-    const char *const fails = failsAt(s_jobs + 1);
+    if (draws) {
+        noteLimit(in);
+    }
+    const char *fails = failsAt(s_jobs + 1);
+    if (draws && s_failsBringing != NULL && ((const struct BroadcomV3D71Draw *)in)->binEnd - ((const struct BroadcomV3D71Draw *)in)->binStart <= 32) { // (no more than the begin and the end of sorting)
+        fails = s_failsBringing;
+        s_failedBringing++;
+    }
+    const BOOL faults = s_faults != 0;
+    if (faults) {
+        s_faults--;
+        fails = "none";
+    }
     softgpu_between = NULL;
     if (draws && skips() && bytes > kBroadcomV3D71DrawBytes && ((const struct BroadcomV3D71Draw *)in)->handle != 0) {
         const struct BroadcomV3D71Draw *d = in;
@@ -551,7 +852,9 @@ static kern_return_t structs(io_connect_t connection, uint32_t selector, const v
     }
     const int breaks = getenv("V3DSOFTBREAK") != NULL ? atoi(getenv("V3DSOFTBREAK")) : 0;
     const bool forgotten = (breaks == 4 && (s_jobs + 1) % 5 == 0) || breaks == 5 || (fails != NULL && strcmp(fails, "none") == 0);
+    beforeJob();
     const bool good = forgotten ? true : draws ? softgpu_draw(in, why, sizeof(why)) : softgpu_compute(((const struct BroadcomV3D71Compute *)in)->cfg, why, sizeof(why));
+    afterJob(s_jobs + 1);
     softgpu_between = NULL;
     const uint32_t us = (uint32_t)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1000);
     const unsigned number = ++s_jobs;
@@ -563,15 +866,88 @@ static kern_return_t structs(io_connect_t connection, uint32_t selector, const v
     if (!good || getenv("V3DSOFTLOG") != NULL) {
         fprintf(stderr, "soft: job %u, %s: %s, %u us\n", number, draws ? "a pass" : "a dispatch", good ? "done" : why, us);
     }
+    const uint32_t took = microseconds(), sorting = draws && took > 1;
     struct BroadcomV3D71DrawResult result = {.failed = good ? kBroadcomV3D71DrawDone : draws ? kBroadcomV3D71DrawRendering : kBroadcomV3D71Computing,
-                                             .result = good ? 0 : (uint32_t)kIOReturnUnsupported, .renderMicroseconds = microseconds()};
+                                             .result = good ? 0 : (uint32_t)kIOReturnUnsupported, .binMicroseconds = sorting, .renderMicroseconds = took - sorting};
     if (fails != NULL) {
         result.failed = draws ? kBroadcomV3D71DrawRendering : kBroadcomV3D71Computing;
-        result.result = (uint32_t)kIOReturnTimeout;
+        result.result = (uint32_t)(faults ? kIOReturnVMError : kIOReturnTimeout);
+        result.faultAddress = faults ? 0x1abc000ull + number * 0x1f3000ull : 0;
     }
     memcpy(out, &result, sizeof(result));
     *room = sizeof(result);
     return KERN_SUCCESS;
+}
+
+/// For tools/whocopies.m: from now on each call for a pass that draws nothing, as one that copies a texture for sampling, takes so much longer before anything of it is done
+static _Atomic useconds_t s_longerCopies;
+__attribute__((visibility("default"))) void softLongerCopies(unsigned microseconds)
+{
+    s_longerCopies = microseconds;
+}
+
+void softLater(uint64_t nanoseconds);
+/// For the same, with V3DSOFTCLOCK=0: how long each job waits for its turn and how long the GPU works then, and how long the processor needed that has looked at a surface, as when it copies it itself. Microseconds, by
+/// which the clock goes on. A job is 'd' if it draws, 'c' if it does not, as one that copies a texture for sampling; and 'a' if the driver only asks what such a copy takes now, on a queue of its own (asksGPU() in
+/// BroadcomV3D71Together.m). After that the clock goes on only for its thread, until it is moved for all: whatever is done meanwhile is done beside it
+typedef void (*JobTakes)(char kind, unsigned *waits, unsigned *works);
+typedef unsigned (*ProcessorTakes)(IOSurfaceRef surface);
+static _Thread_local uint64_t t_ahead, t_since; // nanoseconds, and after which move of the clock: 0 is none
+static _Atomic uint64_t s_moved;
+static _Atomic(JobTakes) s_jobTakes;
+static _Atomic(ProcessorTakes) s_processorTakes;
+__attribute__((visibility("default"))) void softTakes(JobTakes job, ProcessorTakes processor)
+{
+    s_jobTakes = job;
+    s_processorTakes = processor;
+}
+
+/// What a job of this V3D really takes has nothing to do with the microseconds that it says, and the driver would take the rest for waiting (BroadcomV3D71Sooner.h): so that counts only for a test that asks for it
+__attribute__((constructor)) static void nobodyIsInLine(void)
+{
+    setenv("V3DSOONER", "0", 0);
+}
+
+/// V3DSOFTTIMES=<file>: a line for each job, when its call began and ended, in microseconds of CLOCK_UPTIME_RAW. V3DSOFTCALLS=<us>: each takes so much longer, as if the way into the kext were so long (tools/pacering.sh)
+static kern_return_t timed(io_connect_t connection, uint32_t selector, const void *in, size_t bytes, void *out, size_t *room)
+{
+    static FILE *times;
+    static useconds_t longer;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        times = getenv("V3DSOFTTIMES") != NULL ? fopen(getenv("V3DSOFTTIMES"), "w") : NULL;
+        longer = getenv("V3DSOFTCALLS") != NULL ? (useconds_t)atoi(getenv("V3DSOFTCALLS")) : 0;
+    });
+    if (connection != kConnection || (selector != kBroadcomV3D71Draw && selector != kBroadcomV3D71Compute && selector != kBroadcomV3D71Move)) {
+        return structs(connection, selector, in, bytes, out, room);
+    }
+    const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const BOOL copies = selector == kBroadcomV3D71Draw && ((const struct BroadcomV3D71Draw *)in)->binEnd - ((const struct BroadcomV3D71Draw *)in)->binStart <= 32;
+    const useconds_t more = longer + (copies ? s_longerCopies : 0);
+    if (more != 0) {
+        usleep(more);
+    }
+    const kern_return_t result = structs(connection, selector, in, bytes, out, room);
+    const JobTakes takes = s_jobTakes;
+    if (takes != NULL && result == KERN_SUCCESS) {
+        const char kind = strcmp(dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL), "BroadcomV3D71 asks the GPU") == 0 ? 'a' : copies ? 'c' : 'd';
+        unsigned waits = 0, works = 2;
+        takes(kind, &waits, &works);
+        struct BroadcomV3D71DrawResult *const told = out;
+        told->binMicroseconds = selector == kBroadcomV3D71Draw;
+        told->renderMicroseconds = works - told->binMicroseconds;
+        if (kind != 'a') {
+            softLater((uint64_t)(waits + works) * 1000);
+        } else {
+            t_ahead = (t_since == s_moved + 1 ? t_ahead : 0) + (uint64_t)(waits + works) * 1000;
+            t_since = s_moved + 1;
+        }
+    }
+    if (times != NULL) {
+        fprintf(times, "%llu %llu\n", began / 1000, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000);
+        fflush(times);
+    }
+    return result;
 }
 
 static kern_return_t mapped(io_connect_t connection, uint32_t type, task_port_t task, mach_vm_address_t *at, mach_vm_size_t *bytes, IOOptionBits options)
@@ -601,10 +977,89 @@ uint32_t softService(void)
 
 #define INSTEAD(ours, theirs) \
     __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *own, *systems; } place_##theirs = {(const void *)(ours), (const void *)(theirs)};
+/// For tools/again.m: from now on it is so many nanoseconds later, for the driver and the program
+static _Atomic uint64_t s_later;
+__attribute__((visibility("default"))) void softLater(uint64_t nanoseconds)
+{
+    s_later += nanoseconds;
+    s_moved++;
+}
+
+/// V3DSOFTCLOCK=0: for the driver and the program time stands still, but for softLater() and softTakes(). V3DSOFTCLOCK=<n>: it goes n times slower. This V3D takes seconds for a large picture, and what the driver does by the clock (a copy that nobody has sampled for two seconds is
+/// stored into no longer) is then done as with a real one: without it the same program had its passes joined in other ways from run to run
+static uint64_t slowly(clockid_t clock)
+{
+    static uint64_t by, from;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        by = getenv("V3DSOFTCLOCK") != NULL ? strtoull(getenv("V3DSOFTCLOCK"), NULL, 0) : 1;
+        from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    });
+    const uint64_t now = clock_gettime_nsec_np(clock) + (clock == CLOCK_UPTIME_RAW ? s_later : 0);
+    if (by == 0 && clock == CLOCK_UPTIME_RAW) {
+        return from + s_later + (t_since == s_moved + 1 ? t_ahead : 0);
+    }
+    return by <= 1 || clock != CLOCK_UPTIME_RAW ? now : from + (now - from) / by;
+}
+static IOReturn unlocks(IOSurfaceRef surface, IOSurfaceLockOptions options, uint32_t *seed)
+{
+    const ProcessorTakes takes = s_processorTakes;
+    if (takes != NULL && (options & kIOSurfaceLockReadOnly) != 0) {
+        softLater((uint64_t)takes(surface) * 1000);
+    }
+    return IOSurfaceUnlock(surface, options, seed);
+}
+/// V3DSOFTFOLDER=<path>: the user's folder for caches is that one
+static size_t users(int name, char *to, size_t room)
+{
+    const char *const said = name == _CS_DARWIN_USER_CACHE_DIR ? getenv("V3DSOFTFOLDER") : NULL;
+    return said != NULL ? strlcpy(to, said, room) + 1 : confstr(name, to, room);
+}
+/// For tools/again.m: there is no memory for the next `many` surfaces of 16 x 16 pixels, such as the driver makes for a test
+static _Atomic unsigned s_noSurfaces;
+__attribute__((visibility("default"))) void softNoSurfaces(unsigned many)
+{
+    s_noSurfaces = many;
+}
+static IOSurfaceRef CF_RETURNS_RETAINED noSurface(CFDictionaryRef properties)
+{
+    NSDictionary *const asked = (__bridge NSDictionary *)properties;
+    if (s_noSurfaces != 0 && [asked[(id)kIOSurfaceWidth] isEqual:@16] && [asked[(id)kIOSurfaceHeight] isEqual:@16]) {
+        s_noSurfaces--;
+        return NULL;
+    }
+    return IOSurfaceCreate(properties);
+}
+/// V3DSOFTDEAF=<n>: macOS has nothing for the next n who want to hear that memory is short
+static dispatch_source_t DISPATCH_RETURNS_RETAINED deaf(dispatch_source_type_t type, uintptr_t handle, uintptr_t mask, dispatch_queue_t queue)
+{
+    static _Atomic int asked;
+    if (type == DISPATCH_SOURCE_TYPE_MEMORYPRESSURE && getenv("V3DSOFTDEAF") != NULL && asked++ < atoi(getenv("V3DSOFTDEAF"))) {
+        return nil;
+    }
+    return dispatch_source_create(type, handle, mask, queue);
+}
+/// V3DSOFTBOOT=<text>: these are the machine's boot arguments, for the driver
+static int boots(const char *name, void *old, size_t *length, void *new, size_t bytes)
+{
+    const char *const said = strcmp(name, "kern.bootargs") == 0 && old != NULL && length != NULL ? getenv("V3DSOFTBOOT") : NULL;
+    if (said == NULL || *length <= strlen(said)) {
+        return sysctlbyname(name, old, length, new, bytes);
+    }
+    *length = strlen(said) + 1;
+    memcpy(old, said, *length);
+    return 0;
+}
+INSTEAD(users, confstr)
+INSTEAD(noSurface, IOSurfaceCreate)
+INSTEAD(deaf, dispatch_source_create)
+INSTEAD(boots, sysctlbyname)
+INSTEAD(slowly, clock_gettime_nsec_np)
+INSTEAD(unlocks, IOSurfaceUnlock)
 INSTEAD(openService, IOServiceOpen)
 INSTEAD(closeService, IOServiceClose)
 INSTEAD(scalars, IOConnectCallScalarMethod)
-INSTEAD(structs, IOConnectCallStructMethod)
+INSTEAD(timed, IOConnectCallStructMethod)
 INSTEAD(mapped, IOConnectMapMemory64)
 INSTEAD(unmapped, IOConnectUnmapMemory64)
 INSTEAD(uncachedMode, IOSurfaceGetCacheMode)

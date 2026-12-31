@@ -1088,10 +1088,10 @@ int main(int argc, char **argv)
         }
         return 0;
     }
+    againAfter(argv);
     device = pretendDevice();
     queue = [device newCommandQueue];
     fprintf(stderr, "pictures: %s\n", device.name.UTF8String);
-    againAfter(argv);
     int wrong = 0;
     for (int i = 2; i < argc; i++) {
         @autoreleasepool {

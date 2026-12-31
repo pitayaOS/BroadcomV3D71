@@ -156,10 +156,16 @@ static int ask(id<MTLDevice> device, const char *metallib)
         }
     }
     [dispatches endEncoding];
+    Dl_info where; // (what was compiled is written by another thread, for which a process that ends does not wait)
+    void *plugin = dladdr((__bridge const void *)[device class], &where) != 0 ? dlopen(where.dli_fname, RTLD_NOW | RTLD_NOLOAD) : NULL;
+    void (*allIsWritten)(void) = plugin != NULL ? dlsym(plugin, "BroadcomV3D71AllIsWritten") : NULL;
     const double millions = (work().ri_instructions - began) / 1e6, ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - at) / 1e6;
     const BOOL loaded = compilerLoaded();
     printf("asked: %u pipelines and %u kernels of %u, the compiler was %s, SIMD groups of %lu, %.1f million instructions, %.1f ms\n", pipelines, kernels, wanted,
            loaded ? "loaded" : "not loaded", (unsigned long)width, millions, ms);
+    if (allIsWritten != NULL) {
+        allIsWritten();
+    }
     return pipelines + kernels != wanted;
 }
 

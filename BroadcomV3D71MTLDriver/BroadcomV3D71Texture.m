@@ -7,6 +7,9 @@
 //
 
 #import "BroadcomV3D71Pixels.h"
+#import "BroadcomV3D71Again.h"
+#import "BroadcomV3D71Pace.h"
+#import "BroadcomV3D71Rests.h"
 #import "BroadcomV3D71Together.h"
 #import "BroadcomV3D71Texture.h"
 #import "BroadcomV3D71Arguments.h"
@@ -15,6 +18,7 @@
 #import "BroadcomV3D71Copy.h"
 #import "BroadcomV3D71RenderPass.h"
 #import "BroadcomV3D71Heap.h"
+#import "BroadcomV3D71KnownDraws.h"
 #import "BroadcomV3D71Compiler.h"
 #import "BroadcomV3D71Tiling.h"
 #import "BroadcomV3D71Unpacked.h"
@@ -466,6 +470,7 @@ static BOOL isDepthOrStencil(MTLPixelFormat format)
     uint64_t _sampledNumber;
     struct BroadcomV3D71Sampled _sampledAs;
     _Atomic MTLPurgeableState _purgeable;
+    _Atomic uint8_t _ofDisplay;        // 0: nobody asked, 1: no, 2: yes
 }
 
 + (void)load
@@ -545,6 +550,7 @@ enum { kSharedPlane = 1000 }; // for the copies' names
         return nil;
     }
     _memory = memory;
+    _memory.hasPicture = YES;
     _memoryOffset = offset;
     return self;
 }
@@ -963,6 +969,7 @@ static void writtenForOthers(BroadcomV3D71Texture *root)
 
 - (void)writtenWithCopy:(BOOL)with
 {
+    BROADCOMV3D71_PACE(Written);
     BroadcomV3D71GivesBack(_device, kBroadcomV3D71GiveBackAlways);
     BroadcomV3D71Texture *root = [self root];
     BroadcomV3D71Copy *copy = root->_copy;
@@ -973,6 +980,8 @@ static void writtenForOthers(BroadcomV3D71Texture *root)
         if (root->_stencils != nil) {
             atomic_fetch_add(&root->_stencils->_changes, 1);
         }
+    } else {
+        atomic_fetch_add(&copy->_stored, 1);
     }
     if (root->_surface == NULL) {
         return;
@@ -993,6 +1002,54 @@ static void writtenForOthers(BroadcomV3D71Texture *root)
     [self writtenWithCopy:NO];
 }
 
+/// Writes into surfaces that run now. Two textures over one may have a copy each (another plane, another format), which do not know of each other
+static _Atomic int gIntoSurfaces;
+
+- (void)writes:(BOOL)begins
+{
+    BroadcomV3D71Texture *const root = [self root];
+    const int by = begins ? 1 : -1;
+    if (root->_copy != nil) {
+        atomic_fetch_add(&root->_copy->_writing, by);
+    }
+    if (root->_surface != NULL) {
+        atomic_fetch_add(&gIntoSurfaces, by);
+    }
+    [root->_heap writes:begins]; // whose other textures may have the same bytes
+}
+
+- (void)waits:(BOOL)begins
+{
+    atomic_fetch_add(&[self root]->_copy->_writing, begins ? 1 : -1);
+}
+
+- (uint64_t)contentsNumber
+{
+    BroadcomV3D71Texture *const root = [self root];
+    BroadcomV3D71Copy *const own = root->_copy;
+    // (what a program writes by an address nobody is told; the last few are none that anybody has asked for)
+    if (own == nil || root->_buffer != nil || (root->_memory.programs && root->_surface == NULL && root->_heap == nil) || root->_stencils != nil || root->_layout.samples > 1 || root.memoryless || isExtended(&root->_layout)) {
+        return 0;
+    }
+    // First whether something writes there, then the counts: they go up before that is over. So who sees the old ones here asked before it began
+    if (atomic_load(&own->_writing) != 0 || (root->_surface != NULL && atomic_load(&gIntoSurfaces) != 0)) {
+        return 0;
+    }
+    struct BroadcomV3D71Contents now = {.heap = root->_heap != nil ? [root->_heap renewalsFor:own] : 0};
+    if (now.heap == kBroadcomV3D71NotKnown) {
+        return 0;
+    }
+    os_unfair_lock_lock(&own->_lock);
+    now.changes = atomic_load(&own->_changes);
+    now.stored = atomic_load(&own->_stored);
+    now.writes = BroadcomV3D71WritesOf(root->_surface);
+    // What nobody has written: zeros, or whatever the heap had there
+    const BOOL empty = root->_surface == NULL && now.changes == 0 && atomic_load_explicit(&own->_writer, memory_order_relaxed) == kBroadcomV3D71Nobody;
+    const uint64_t number = empty || (root->_surface != NULL && !BroadcomV3D71IsAtRest(now.writes)) ? 0 : [own numberFor:&now];
+    os_unfair_lock_unlock(&own->_lock);
+    return number;
+}
+
 - (void)contentsChangedIn:(MTLRegion)region level:(NSUInteger)level slice:(NSUInteger)slice
 {
     [self contentsChangedIn:region level:level slice:slice by:kBroadcomV3D71Pass];
@@ -1000,6 +1057,7 @@ static void writtenForOthers(BroadcomV3D71Texture *root)
 
 - (void)contentsChangedIn:(MTLRegion)region level:(NSUInteger)level slice:(NSUInteger)slice by:(enum BroadcomV3D71Writer)writer
 {
+    BROADCOMV3D71_PACE(Written);
     BroadcomV3D71GivesBack(_device, kBroadcomV3D71GiveBackAlways);
     BroadcomV3D71Texture *root = [self root];
     BroadcomV3D71Copy *copy = root->_copy;
@@ -1164,6 +1222,7 @@ BOOL BroadcomV3D71CopyLacksMemory(void)
             [own getsMemory:!line && [root rowsAreForNobody] ? [BroadcomV3D71Memory memoryForPictureWithLength:own->_tree.bytes device:_device used:&used]
                                               : [BroadcomV3D71Memory memoryForJobWithLength:own->_tree.bytes own:NO device:_device used:&used]];
             own->_zeros = !used;
+            own->_memory.hasPicture = YES;
             made = own->_memory != nil;
             gCopyLacksMemory = !made;
         }
@@ -1231,7 +1290,8 @@ static struct PerfFirst {
 
 static BOOL perfWanted(void)
 {
-    return BroadcomV3D71PerfWay() != 0;
+    const int way = BroadcomV3D71PerfWay();
+    return way == 1 || way == 2;
 }
 
 int BroadcomV3D71PerfWay(void)
@@ -1244,8 +1304,12 @@ int BroadcomV3D71PerfWay(void)
         // or the file /var/tmp/v3dperf when the program starts: a WindowServer restarted with it says, without a reboot
         const char *said = getenv("V3DPERF");
         const BOOL booted = sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0;
-        way = (said != NULL && atoi(said) == 2) || (booted && strstr(arguments, "v3dperf=2") != NULL) ? 2
-            : said != NULL || access("/var/tmp/v3dperf", F_OK) == 0 || (booted && strstr(arguments, "v3dperf=1") != NULL);
+        // (in a start with v3dperf=3 one program can have 1, by V3DPERF=1 or that file: so the two can be compared without another start)
+        way = said != NULL && atoi(said) == 3 ? 3
+            : (said != NULL && atoi(said) == 2) || (booted && strstr(arguments, "v3dperf=2") != NULL) ? 2
+            : said != NULL || access("/var/tmp/v3dperf", F_OK) == 0 ? 1
+            : booted && strstr(arguments, "v3dperf=3") != NULL ? 3
+            : booted && strstr(arguments, "v3dperf=1") != NULL;
     });
     return way;
 }
@@ -1297,6 +1361,7 @@ void BroadcomV3D71PerfMapped(IOSurfaceRef surface, BOOL uncached)
     if (!perfWanted() || surface == NULL) {
         return;
     }
+    BROADCOMV3D71_PACE(Measures);
     const NSUInteger number = IOSurfaceGetID(surface);
     NSString *kind = uncached ? perfKindOf(surface) : nil;
     os_unfair_lock_lock(&perfCommitLock);
@@ -1328,6 +1393,7 @@ static NSString *perfMappedSaid(void)
 void BroadcomV3D71PerfWrote(IOSurfaceRef surface)
 {
     if (perfWrote != NULL && surface != NULL) {
+        BROADCOMV3D71_PACE(Measures);
         CFSetAddValue(perfWrote, surface);
     }
 }
@@ -1395,6 +1461,9 @@ BOOL BroadcomV3D71PerfWanted(void)
     return perfWanted();
 }
 
+static void perfSays(BroadcomV3D71Device *device, uint64_t now);
+static NSString *fillsText(double seconds);
+
 void BroadcomV3D71PerfCount(id<MTLTexture> into, const struct BroadcomV3D71PerfPass *pass)
 {
     os_unfair_lock_lock(&perfPasses.lock);
@@ -1439,6 +1508,9 @@ void BroadcomV3D71PerfCount(id<MTLTexture> into, const struct BroadcomV3D71PerfP
         }
     }
     os_unfair_lock_unlock(&perfPasses.lock);
+    if ([(id)into.device isKindOfClass:BroadcomV3D71Device.class]) {
+        perfSays((BroadcomV3D71Device *)into.device, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    }
 }
 
 static const char *const kWriters[kBroadcomV3D71Writers] = {
@@ -1508,6 +1580,7 @@ static void perfNote(BroadcomV3D71Device *device, unsigned kind, uint64_t bytes,
     if (!perfWanted()) {
         return;
     }
+    BROADCOMV3D71_PACE(Measures);
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (getenv("V3DPERFEACH") != NULL) { // for tools: each copy
         static const char *const why[kPerfKinds] = {"first", "drawn", "surface", "buffer", "back", "written past the rows", "read past the rows"};
@@ -1537,6 +1610,12 @@ static void perfNote(BroadcomV3D71Device *device, unsigned kind, uint64_t bytes,
     atomic_fetch_add(&perfBytes[kind], bytes);
     atomic_fetch_add(&perfNanoseconds[kind], now - began);
     atomic_fetch_add(&perfCount[kind], 1);
+    perfSays(device, now);
+}
+
+/// The line of all this, every 5 seconds at most: after a copy, or after a pass, as a film whose pictures all have their copies makes no more of them
+static void perfSays(BroadcomV3D71Device *device, uint64_t now)
+{
     static _Atomic uint64_t last;
     uint64_t then = atomic_load(&last);
     if (then == 0) {
@@ -1615,9 +1694,13 @@ static void perfNote(BroadcomV3D71Device *device, unsigned kind, uint64_t bytes,
     }
     memset(&perfLargest, 0, sizeof(perfLargest));
     NSArray<NSString *> *first = perfFirstLines(seconds);
-    NSString *const together = BroadcomV3D71TogetherText();
+    NSString *const together = BroadcomV3D71TogetherText(), *const hidden = BroadcomV3D71HiddenText();
     os_unfair_lock_unlock(&perfPasses.lock);
     [device note:text];
+    NSString *const filled = fillsText(seconds);
+    if (filled != nil) {
+        [device note:filled];
+    }
     for (NSString *line in first) {
         [device note:line];
     }
@@ -1635,6 +1718,16 @@ static void perfNote(BroadcomV3D71Device *device, unsigned kind, uint64_t bytes,
     }
     if (together != nil) {
         [device note:together];
+    }
+    if (hidden != nil) {
+        [device note:hidden];
+    }
+    NSString *const failed = BroadcomV3D71FailureText(), *const known = BroadcomV3D71KnownDrawsText();
+    if (failed != nil) {
+        [device note:failed];
+    }
+    if (known != nil) {
+        [device note:known];
     }
 }
 
@@ -1835,6 +1928,7 @@ static BOOL unitCopies(BroadcomV3D71Texture *root, const struct BroadcomV3D71Mip
         atomic_fetch_add(&unitCount, 1);
         atomic_fetch_add(&unitBytes, bytes);
         atomic_fetch_add(&unitNanoseconds, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began);
+        BroadcomV3D71PaceCounts(kPaceCopiedBytes, bytes);
         return YES;
     }
     // Refused by a sandbox, or by the kext, or it failed: the CPU copies, from now on all of this program's. But one that is refused for what it asks (unitTakes() should have known) is
@@ -1973,8 +2067,8 @@ static uint32_t straightShape(BroadcomV3D71Texture *root)
         && MAX(l->width, l->height) <= kBroadcomV3D71MostCells * kBroadcomV3D71Cell;
 }
 
-/// With both locks: what is old of a copy that notes what it lacks
-static void takesOldAsLacking(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t changes, struct BroadcomV3D71Writes writes, BOOL doubtful)
+/// With both locks: the cells that are old of a copy that notes what it lacks, and those that it lacks already
+static struct BroadcomV3D71Cells oldCells(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t changes, struct BroadcomV3D71Writes writes, BOOL doubtful)
 {
     struct BroadcomV3D71Cells old = own->_lacking->lacks;
     if (!doubtful && [own lacksPartsOf:changes writes:writes]) {
@@ -1985,6 +2079,13 @@ static void takesOldAsLacking(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own
     } else {
         BroadcomV3D71AddCells(&old, 0, 0, (uint32_t)root->_layout.width, (uint32_t)root->_layout.height);
     }
+    return old;
+}
+
+/// With both locks: these count as lacking from here on
+static void takesOldAsLacking(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t changes, struct BroadcomV3D71Writes writes, BOOL doubtful)
+{
+    const struct BroadcomV3D71Cells old = oldCells(root, own, changes, writes, doubtful);
     if (own->_made == UINT64_MAX && own->_drawn) {
         own->_drawn = NO;
         BroadcomV3D71LearnShape(own->_shape, YES);
@@ -2019,6 +2120,38 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
     return current;
 }
 
+- (uint64_t)oldBytesIn:(const struct BroadcomV3D71Cells *)cells
+{
+    BroadcomV3D71GivesBack(_device, kBroadcomV3D71GiveBackAlways);
+    BroadcomV3D71Texture *root = [self root];
+    BroadcomV3D71Copy *own = copyOf(self);
+    uint64_t changes, bytes = 0;
+    struct BroadcomV3D71Writes writes;
+    BOOL doubtful;
+    os_unfair_lock_lock(&own->_making);
+    os_unfair_lock_lock(&own->_lock);
+    const BOOL held = [own held] != nil, old = isOld(root, own, &changes, &writes, &doubtful);
+    if (held && own->_lacking != NULL && own == root->_copy) { // as -makesRight:of:
+        struct BroadcomV3D71Cells get = old ? oldCells(root, own, changes, writes, doubtful) : own->_lacking->lacks;
+        if (cells != NULL) {
+            BroadcomV3D71MeetCells(&get, cells);
+        }
+        bytes = (uint64_t)BroadcomV3D71CountCells(&get) * kBroadcomV3D71Cell * kBroadcomV3D71Cell * root->_layout.pixelBytes;
+    } else if (held && (old || root->_buffer != nil)) {
+        if (root->_buffer == nil && !doubtful && [own lacksPartsOf:changes writes:writes]) {
+            for (unsigned i = 0; i < own->_written.count; i++) {
+                const struct BroadcomV3D71Written *part = &own->_written.parts[i];
+                bytes += (uint64_t)part->width * part->height * part->depth * root->_layout.pixelBytes;
+            }
+        } else {
+            bytes = own->_tree.bytes;
+        }
+    }
+    os_unfair_lock_unlock(&own->_lock);
+    os_unfair_lock_unlock(&own->_making);
+    return bytes;
+}
+
 - (BOOL)notesWhatItLacks
 {
     BroadcomV3D71Copy *own = copyOf(self);
@@ -2030,6 +2163,7 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
 
 - (BOOL)oldIsLacking
 {
+    BROADCOMV3D71_PACE(Tracks);
     BroadcomV3D71GivesBack(_device, kBroadcomV3D71GiveBackAlways);
     BroadcomV3D71Texture *root = [self root];
     BroadcomV3D71Copy *own = root->_copy;
@@ -2049,6 +2183,7 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
 
 - (void)drew:(const struct BroadcomV3D71Cells *)cells whole:(const struct BroadcomV3D71Cells *)whole by:(uint32_t)parts stored:(BOOL)stored asked:(BOOL)asked
 {
+    BROADCOMV3D71_PACE(Drew);
     BroadcomV3D71GivesBack(_device, kBroadcomV3D71GiveBackAlways);
     BroadcomV3D71Copy *own = [self root]->_copy;
     os_unfair_lock_lock(&own->_lock);
@@ -2075,6 +2210,7 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
 
 - (BOOL)isAheadIn:(const struct BroadcomV3D71Cells *)cells
 {
+    BROADCOMV3D71_PACE(Tracks);
     BroadcomV3D71GivesBack(_device, kBroadcomV3D71GiveBackAlways);
     BroadcomV3D71Copy *own = [self root]->_copy;
     os_unfair_lock_lock(&own->_making); // not while another thread still makes them
@@ -2185,12 +2321,17 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
     const struct BroadcomV3D71Miptree tree = own->_tree;
     os_unfair_lock_unlock(&own->_lock);
     // (With _making held until it is done, as when the CPU does it: another thread that is about to draw some of the copy early, or to write it with a kernel, waits)
-    if (byGroups && BroadcomV3D71MakesByGPU(self, &get)) {
+    const uint32_t areas = BroadcomV3D71CountCells(&get);
+    const uint64_t processor = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const char *why = byGroups ? BroadcomV3D71WhyLate(self, &get) : "busy";
+    if (why == NULL && BroadcomV3D71MakesByGPU(self, &get)) {
         os_unfair_lock_lock(&own->_lock);
         own->_seenNow = NO;
         os_unfair_lock_unlock(&own->_lock);
+        BroadcomV3D71SaysCopy(self, YES, "sooner", (uint64_t)areas * kBroadcomV3D71Cell * kBroadcomV3D71Cell * tree.pixelBytes, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - processor);
         return YES;
     }
+    why = why ?: BroadcomV3D71WhyNotByGPU(self, &get);
     if (_surface != NULL) {
         IOSurfaceLock(_surface, kIOSurfaceLockReadOnly, NULL);
     }
@@ -2207,8 +2348,207 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
     if (_surface != NULL) {
         IOSurfaceUnlock(_surface, kIOSurfaceLockReadOnly, NULL);
     }
+    const uint64_t took = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - processor;
+    BroadcomV3D71CopiedByProcessor(self, areas, took);
+    BroadcomV3D71SaysCopy(self, NO, why, copied, took);
+    BroadcomV3D71PaceCounts(kPaceCopied, copied);
     perfNote(_device, kMadeDrawn, copied, began, self);
     return YES;
+}
+
+// What another program drew into a surface, or a decoder, and what the program itself put into the rows of a texture: the GPU makes the copy for sampling of it, by a pass without a draw that loads the rows and stores the copy. (The processor
+// takes 11 us for 64 x 64 pixels and is busy with it, the GPU 2.7.) For that the surface's memory gets an address for the GPU, which it otherwise has only if it is drawn into. The pass
+// is waited for here, before the one that samples the copy, and the command buffer counts the surface as in use until it is done.
+enum FillNot { kFillOff, kFillSmall, kFillShape, kFillRows, kFillParts, kFillBusy, kFillMost, kFillNoAddress, kFillFailed, kFillLate, kFillNots };
+static _Atomic uint64_t fillCount, fillBytes, fillNanoseconds, fillWorked, fillMaps, fillMapNanoseconds, fillGone; // for perfSays()
+static _Atomic uint64_t fillNotCount[kFillNots], fillNotBytes[kFillNots];
+
+/// From how many bytes on; 0: never. V3DFILL=0 or v3dfill=0: never; V3DFILL=n: from n bytes on. By itself from half a megabyte on, so that both planes of a film of 1920 x 1080 go by the GPU: its
+/// colours, of 8 bits, are 960 x 540 pixels of two bytes, 1,036,800 bytes in 15 x 9 areas of 64 x 64 pixels. By the numbers of BroadcomV3D71Together.m these take the processor 135 x 11 us = 1.5 ms (less
+/// if its time goes by the bytes, of which an area has half as many here as in a window), and the GPU 100 us + 135 x 2.75 us = 0.5 ms, in which the processor is free. The smallest picture of four bytes a
+/// pixel, 512 x 256, has 32 areas: 0.35 ms and 0.19.
+static NSUInteger fillsLeast(void)
+{
+    static NSUInteger least;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *said = getenv("V3DFILL");
+        const long number = said != NULL ? atol(said) : 1;
+        least = !BroadcomV3D71IsOn("V3DFILL", "v3dfill=0") ? 0 : number > 1 ? (NSUInteger)number : 1 << 19;
+    });
+    return least;
+}
+
+/// How much of the program's own memory may have addresses for the GPU before a surface gets none for its copy, unless others give theirs back: what is drawn into must always find some of the 4 GiB, and the pages
+/// are held in place
+static NSUInteger fillsMost(void)
+{
+    static NSUInteger most;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *said = getenv("V3DFILLMOST"); // for tools
+        most = said != NULL ? (NSUInteger)atol(said) : (NSUInteger)MIN(1ull << 30, NSProcessInfo.processInfo.physicalMemory / 8);
+    });
+    return most;
+}
+
+/// The same in one word, for a picture that is told (BroadcomV3D71SaysCopy())
+static const char *const kFillWords[kFillNots] = {"off", "small", "shape", "rows", "parts", "busy", "full", "unmapped", "failed", "late"};
+static _Thread_local const char *gFillWord; // of the last one that the GPU did not make
+
+static _Atomic uint64_t fillOwn, fillOwnBytes; // of the program's own textures, which else count nowhere here
+
+static BOOL fillsNot(BroadcomV3D71Texture *root, enum FillNot why, uint64_t bytes)
+{
+    gFillWord = kFillWords[why];
+    if (root->_surface == NULL) {
+        return NO;
+    }
+    atomic_fetch_add_explicit(&fillNotCount[why], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&fillNotBytes[why], bytes, memory_order_relaxed);
+    return NO;
+}
+
+/// Whether these parts of a texture are all of it: a program that writes all of its texture at once writes a part, too
+static BOOL isAllOf(BroadcomV3D71Texture *root, const struct BroadcomV3D71Written *parts, unsigned count)
+{
+    const struct Layout *const l = &root->_layout;
+    return count == 1 && l->levels == 1 && l->slices == 1 && parts[0].x == 0 && parts[0].y == 0 && parts[0].z == 0 && parts[0].width == l->width && parts[0].height == l->height && parts[0].depth == MAX(l->depth, 1u);
+}
+
+/// With the copy's _making and without its _lock, and after what changes the surface from here on counts for the next time. `parts`: only some of it is old. `busy`: a job writes some of
+/// the copy now. NO: nothing has been done, or nothing that the processor does not write over
+static BOOL fills(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, BOOL parts, BOOL busy)
+{
+    const uint64_t bytes = (uint64_t)root->_layout.width * root->_layout.height * root->_layout.pixelBytes;
+    const NSUInteger least = fillsLeast();
+    if (least == 0 || bytes < least) {
+        return fillsNot(root, least == 0 ? kFillOff : kFillSmall, bytes);
+    }
+    if (own != root->_copy || !BroadcomV3D71CouldMakeByGPU(root)) {
+        return fillsNot(root, kFillShape, bytes);
+    }
+    if (parts || busy) {
+        return fillsNot(root, parts ? kFillParts : kFillBusy, bytes);
+    }
+    if (own->_noAddressUntil != 0 && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < own->_noAddressUntil) {
+        return fillsNot(root, kFillNoAddress, bytes);
+    }
+    // Whoever made the surface chose where its planes begin and how far its rows are from each other. (Before there is an address, for which its pages would be held for nothing: that
+    // begins as far behind a page as the bytes do)
+    BroadcomV3D71Memory *const memory = root->_memory;
+    const NSUInteger row = rowBytes(&root->_layout, 0);
+    struct BroadcomV3D71Cells all = {0};
+    BroadcomV3D71AddCells(&all, 0, 0, (uint32_t)root->_layout.width, (uint32_t)root->_layout.height);
+    if (((uintptr_t)memory.contents + root->_memoryOffset) % 64 != 0 || row % root->_layout.pixelBytes != 0 || row >= 1 << 20) {
+        return fillsNot(root, kFillRows, bytes);
+    }
+    const char *const late = BroadcomV3D71WhyLate(root, &all);
+    if (late != NULL) {
+        fillsNot(root, kFillLate, bytes);
+        gFillWord = late;
+        return NO;
+    }
+    const uint64_t maps = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const BOOL had = memory.mapped || !memory.programs; // (the driver's own memory has its address from the start, or gets it as it is asked for)
+    if (!had) {
+        NSUInteger gone = 0;
+        const BOOL room = [root->_device.surfaces makesRoomFor:memory.length below:fillsMost() device:root->_device gone:&gone];
+        atomic_fetch_add_explicit(&fillGone, gone, memory_order_relaxed);
+        if (!room) {
+            return fillsNot(root, kFillMost, bytes);
+        }
+    }
+    const uint64_t address = [memory beginsCopying]; // and nobody else gets to know it
+    if (address == 0) {
+        // (each try is calls of the kext, and lets go of others' copies to make room: one a second)
+        own->_noAddressUntil = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + kRestSecond;
+        return fillsNot(root, kFillNoAddress, bytes);
+    }
+    const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!had) {
+        atomic_fetch_add_explicit(&fillMaps, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&fillMapNanoseconds, began - maps, memory_order_relaxed);
+    }
+    const BOOL reaches = address + root->_memoryOffset + row * root->_layout.height <= 1ull << 32, made = reaches && BroadcomV3D71MakesByGPU(root, &all);
+    [memory endsCopying];
+    if (!made) { // no memory for the job, for one: the next time it may go
+        return fillsNot(root, reaches ? kFillFailed : kFillRows, bytes);
+    }
+    const uint64_t took = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began;
+    if (root->_surface != NULL) {
+        atomic_fetch_add_explicit(&fillCount, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&fillBytes, bytes, memory_order_relaxed);
+        atomic_fetch_add_explicit(&fillNanoseconds, took, memory_order_relaxed);
+        atomic_fetch_add_explicit(&fillWorked, 1000ull * BroadcomV3D71BroughtIn(), memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit(&fillOwn, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&fillOwnBytes, bytes, memory_order_relaxed);
+    }
+    BroadcomV3D71SaysCopy(root, YES, "sooner", bytes, took);
+    return YES;
+}
+
+/// For the log: what the GPU copied of surfaces since the last time, and what it did not, and why. Nil: nothing
+static NSString *fillsText(double seconds)
+{
+    static const char *const why[kFillNots] = {"it is off", "small", "a format or a shape that such a pass does not take", "rows that do not lie as the GPU needs them", "only parts were old", "a job wrote into the copy",
+                                               "too much memory has addresses already", "the kext gave it no address", "the pass did not go", "the last ones took the GPU longer than the CPU"};
+    const uint64_t n = atomic_exchange(&fillCount, 0), bytes = atomic_exchange(&fillBytes, 0), took = atomic_exchange(&fillNanoseconds, 0), worked = atomic_exchange(&fillWorked, 0), maps = atomic_exchange(&fillMaps, 0),
+                   mapped = atomic_exchange(&fillMapNanoseconds, 0), gone = atomic_exchange(&fillGone, 0);
+    NSMutableString *text = [NSMutableString stringWithFormat:@"v3dfill: surfaces copied by the GPU in %.1f s: %llu, %.1f MB/s, %.2f ms each, of which the GPU worked %.2f; %llu got an address, %.2f ms each, and %llu gave theirs back; by the CPU:",
+                                                              seconds, n, (double)bytes / seconds / 1e6, n != 0 ? (double)took / (double)n / 1e6 : 0, n != 0 ? (double)worked / (double)n / 1e6 : 0, maps, maps != 0 ? (double)mapped / (double)maps / 1e6 : 0, gone];
+    BOOL any = n != 0 || maps != 0 || gone != 0;
+    uint64_t rests[3];
+    BroadcomV3D71RestCounts(rests);
+    if (rests[0] != 0) {
+        any = YES;
+        [text appendFormat:@" (since the program began: passes that failed %llu, copies by the CPU instead %llu, rests %llu)", rests[0], rests[1], rests[2]];
+    }
+    for (unsigned k = 0; k < kFillNots; k++) {
+        const uint64_t count = atomic_exchange(&fillNotCount[k], 0), of = atomic_exchange(&fillNotBytes[k], 0);
+        if (count != 0) {
+            any = YES;
+            [text appendFormat:@" %llu, %.1f MB/s (%s);", count, (double)of / seconds / 1e6, why[k]];
+        }
+    }
+    const uint64_t mine = atomic_exchange(&fillOwn, 0), of = atomic_exchange(&fillOwnBytes, 0);
+    if (mine != 0) {
+        any = YES;
+        [text appendFormat:@" beside these the GPU copied %llu of this program's own textures, %.1f MB/s;", mine, (double)of / seconds / 1e6];
+    }
+    double last[3];
+    if (any && BroadcomV3D71SoonerLasts(last)) {
+        [text appendFormat:@" the GPU's last ones waited %.2f ms and took %.1f us for 64 x 64 pixels", last[0] / 1e3, last[1]];
+    }
+    return any ? text : nil;
+}
+
+void BroadcomV3D71AddressCounts(uint64_t counts[2])
+{
+    counts[0] = atomic_load(&fillMaps);
+    counts[1] = atomic_load(&fillGone);
+}
+
+void BroadcomV3D71FillCounts(uint64_t counts[10])
+{
+    _Static_assert(1 + kFillFailed + 1 == 10, "BroadcomV3D71Texture.h, tools/fill.m and tools/fillonpi.m have room for these. A later reason has a count of its own: BroadcomV3D71SoonerCounts()");
+    counts[0] = atomic_load(&fillCount);
+    for (unsigned k = 0; k <= kFillFailed; k++) {
+        counts[1 + k] = atomic_load(&fillNotCount[k]);
+    }
+}
+
+- (void)keepsCopy:(BOOL)begins
+{
+    BroadcomV3D71Copy *const own = copyOf(self);
+    if (begins) {
+        os_unfair_lock_lock(&own->_making);
+        atomic_fetch_add(&own->_wanted, 1);
+        os_unfair_lock_unlock(&own->_making);
+    } else {
+        atomic_fetch_add(&own->_wanted, -1);
+    }
 }
 
 - (BOOL)updateSampledIn:(const struct BroadcomV3D71Cells *)cells
@@ -2219,6 +2559,10 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
     const enum BroadcomV3D71PartKind kind = sampledPart(self);
     bringBeside(root, NO);
     os_unfair_lock_lock(&own->_making); // which waits for another thread that makes the copy: this job needs it too
+    if (atomic_load(&own->_wanted) != 0) { // -keepsCopy:
+        os_unfair_lock_unlock(&own->_making);
+        return NO;
+    }
     os_unfair_lock_lock(&own->_lock);
     // rows are read below: with what kernels wrote
     if (atomic_load(&own->_owes) && (own->_made != atomic_load(&own->_changes) || (own->_lacking != NULL && !BroadcomV3D71NoCells(&own->_lacking->lacks)))) {
@@ -2270,6 +2614,7 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
         && atomic_load_explicit(&own->_writer, memory_order_relaxed) == kBroadcomV3D71Nobody && changes == 0 && !atomic_load(&own->_beside);
     const BOOL zeros = own->_zeros || root->_heap != nil;
     own->_zeros = NO;
+    const BOOL busy = own->_runningCount != 0 || own->_storing != 0;
     [own makesParts:parts of:changes writes:writes];
     os_unfair_lock_unlock(&own->_lock);
 
@@ -2281,8 +2626,16 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
         os_unfair_lock_unlock(&own->_making);
         return YES;
     }
+    if (fills(root, own, parts && !isAllOf(root, lacks, lacking), busy)) {
+        os_unfair_lock_lock(&own->_lock);
+        own->_seenNow = NO; // what the CPU's caches have of the copy is older
+        os_unfair_lock_unlock(&own->_lock);
+        os_unfair_lock_unlock(&own->_making);
+        return YES;
+    }
     // also of a texture over a buffer that is a surface's memory: a camera or a decoder may have written it, past this CPU's caches
     const IOSurfaceRef surface = root->_surface ?: ((BroadcomV3D71Buffer *)root->_buffer).iosurface;
+    const uint64_t processor = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (surface != NULL) {
         IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
     }
@@ -2302,7 +2655,13 @@ static BOOL isOld(BroadcomV3D71Texture *root, BroadcomV3D71Copy *own, uint64_t *
     if (surface != NULL) {
         IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
     }
+    const uint64_t took = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - processor;
+    if (!parts && root.lacksByCells) { // all of one that the GPU may make as well
+        BroadcomV3D71CopiedByProcessor(root, (uint32_t)((root->_layout.width + kBroadcomV3D71Cell - 1) / kBroadcomV3D71Cell * ((root->_layout.height + kBroadcomV3D71Cell - 1) / kBroadcomV3D71Cell)), took);
+    }
     os_unfair_lock_unlock(&own->_making);
+    BroadcomV3D71SaysCopy(root, NO, gFillWord, copied, took);
+    BroadcomV3D71PaceCounts(kPaceCopied, copied);
     perfNote(_device, why, copied, began, root);
     return YES;
 }
@@ -2590,6 +2949,13 @@ static dispatch_block_t laterRows(BroadcomV3D71Texture *root)
     }
 }
 
+static _Atomic uint64_t gRowsBrought; // bytes, for tools/uploads.m
+
+void BroadcomV3D71RowsBrought(uint64_t counts[1])
+{
+    counts[0] = atomic_load(&gRowsBrought);
+}
+
 /// With the copy's _making, and without its _lock
 - (void)bringRowsOf:(BroadcomV3D71Copy *)own
 {
@@ -2615,6 +2981,8 @@ static dispatch_block_t laterRows(BroadcomV3D71Texture *root)
     }
     atomic_store(&own->_owes, NO); // last: who sees it goes on without the lock
     if (taken != 0) {
+        BroadcomV3D71PaceCounts(kPaceTaken, taken);
+        atomic_fetch_add_explicit(&gRowsBrought, taken, memory_order_relaxed);
         perfNote(_device, kTakenBack, taken, began, self);
     }
 }
@@ -2795,6 +3163,7 @@ BOOL BroadcomV3D71GoesPastRows(void)
     if (copy != nil) {
         [self writtenWithCopy:!isExtended(&root->_layout)]; // what the format does not hold is still in this copy
         if (!later) {
+            BroadcomV3D71PaceCounts(kPaceTaken, taken);
             perfNote(_device, kTakenBack, taken, began, root);
         }
     }
@@ -2811,6 +3180,36 @@ BOOL BroadcomV3D71GoesPastRows(void)
     BroadcomV3D71Memory *copy = [own held];
     os_unfair_lock_unlock(&own->_lock);
     return copy;
+}
+
+- (NSData *)sampledPixels:(NSString *__autoreleasing *)state
+{
+    BroadcomV3D71Texture *root = [self root];
+    if (self.sampledInPlace) {
+        *state = @"it has none: lookups read its own memory";
+        return nil;
+    }
+    BroadcomV3D71Copy *own = copyOf(self);
+    os_unfair_lock_lock(&own->_making); // (whoever makes the copy, or takes from it, is through)
+    os_unfair_lock_lock(&own->_lock);
+    BroadcomV3D71Memory *const copy = [own held];
+    const struct BroadcomV3D71Miptree tree = own->_tree;
+    uint64_t changes;
+    struct BroadcomV3D71Writes writes;
+    BOOL doubtful;
+    const BOOL old = isOld(root, own, &changes, &writes, &doubtful);
+    const uint32_t lacks = own->_lacking != NULL ? BroadcomV3D71CountCells(&own->_lacking->lacks) : 0;
+    os_unfair_lock_unlock(&own->_lock);
+    const uint32_t level = (uint32_t)_firstLevel, slice = isDeep(root) ? 0 : (uint32_t)_firstSlice;
+    const BOOL there = copy != nil && level < tree.levels && slice < tree.layers;
+    NSMutableData *const pixels = there ? [NSMutableData dataWithLength:(NSUInteger)tree.level[level].width * tree.level[level].height * tree.pixelBytes] : nil;
+    if (pixels != nil) {
+        [own cpuBegins];
+        BroadcomV3D71Untile(&tree, level, slice, 0, copy.contents, pixels.mutableBytes, (NSUInteger)tree.level[level].width * tree.pixelBytes);
+    }
+    os_unfair_lock_unlock(&own->_making);
+    *state = pixels == nil ? @"there is none" : old ? @"which is OLDER than the texture" : lacks != 0 ? [NSString stringWithFormat:@"which LACKS %u areas of 64 x 64", lacks] : @"which is as the texture is";
+    return pixels;
 }
 
 - (NSString *)sampledNote
@@ -3127,6 +3526,8 @@ BOOL BroadcomV3D71CopyPart(const struct BroadcomV3D71Part *to, const struct Broa
 - (void)move:(MTLRegion)region level:(NSUInteger)level slice:(NSUInteger)slice lines:(uint8_t *)pixels rowBytes:(NSUInteger)row
   imageBytes:(NSUInteger)image toTexture:(BOOL)toTexture
 {
+    BROADCOMV3D71_OWN_CALL;
+    BROADCOMV3D71_WRITES_INTO(toTexture ? self : nil);
     const struct BroadcomV3D71Part program = {.bytes = pixels, .pixelBytes = _layout.pixelBytes, .rowBytes = row, .imageBytes = image};
     if ([self movePastRows:region level:level slice:slice lines:&program cached:YES toTexture:toTexture by:kBroadcomV3D71Program]) {
         return;
@@ -3198,6 +3599,8 @@ BOOL BroadcomV3D71CopyPart(const struct BroadcomV3D71Part *to, const struct Broa
 /// One level of a slice from the one above it, now. The first has none above it.
 - (void)generateMipmapLevel:(NSUInteger)level slice:(NSUInteger)slice
 {
+    BROADCOMV3D71_OWN_CALL;
+    BROADCOMV3D71_WRITES_INTO(self);
     [self bringRows];
     MTLRegion (^whole)(NSUInteger) = ^(NSUInteger l) {
         return MTLRegionMake3D(0, 0, 0, MAX(self.width >> l, (NSUInteger)1), MAX(self.height >> l, (NSUInteger)1), MAX(self.depth >> l, (NSUInteger)1));
@@ -3223,6 +3626,7 @@ BOOL BroadcomV3D71CopyPart(const struct BroadcomV3D71Part *to, const struct Broa
 /// is older than they. Core Animation says so when the bytes of a layer's picture changed in place.
 - (void)didModifyData
 {
+    BROADCOMV3D71_OWN_CALL;
     [self bringRows]; // (never of one that lies over the program's own bytes: that one's rows are never owed)
     [self contentsChanged];
     atomic_store_explicit(&[self root]->_copy->_writer, kBroadcomV3D71Program, memory_order_relaxed);
@@ -3233,6 +3637,7 @@ BOOL BroadcomV3D71CopyPart(const struct BroadcomV3D71Part *to, const struct Broa
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)format textureType:(MTLTextureType)type levels:(NSRange)levels
                                          slices:(NSRange)slices swizzle:(MTLTextureSwizzleChannels)swizzle
 {
+    BROADCOMV3D71_OWN_CALL;
     const BOOL cube = type == MTLTextureTypeCube || type == MTLTextureTypeCubeArray;
     const BOOL many = type == MTLTextureType2DMultisample || type == MTLTextureType2DMultisampleArray;
     // of a compressed texture only one with or without sRGB
@@ -3552,6 +3957,17 @@ static BOOL writesInRows(void)
 - (NSUInteger)iosurfacePlane
 {
     return _plane;
+}
+
+- (BOOL)isOfDisplay
+{
+    uint8_t is = atomic_load_explicit(&_ofDisplay, memory_order_relaxed);
+    if (is == 0) { // once for each texture: the kernel has the name
+        id const name = _surface != NULL ? CFBridgingRelease(IOSurfaceCopyValue(_surface, CFSTR("IOSurfaceName"))) : nil;
+        is = [name isKindOfClass:[NSString class]] && [name isEqualToString:@"CA Framebuffer"] ? 2 : 1;
+        atomic_store_explicit(&_ofDisplay, is, memory_order_relaxed);
+    }
+    return is == 2;
 }
 
 #pragma mark What this GPU has not

@@ -10,9 +10,12 @@
 //
 
 #import "BroadcomV3D71RenderPassInside.h"
+#import "BroadcomV3D71Pace.h"
 #import "BroadcomV3D71LookingDraw.h"
 #import "BroadcomV3D71CommandList.h"
 #import "BroadcomV3D71FunctionTables.h"
+#import "BroadcomV3D71Together.h"
+#import <sys/sysctl.h>
 #import <objc/runtime.h>
 
 /// Of the packers' checks the first that did not hold on this thread since beginPacking(), see mesa/util/macros.h
@@ -282,6 +285,17 @@ static void tileSize(uint32_t colourBytes, BOOL samples4, uint32_t *width, uint3
 /// A pixel of 10 bits a channel as one number of 32 bits, in the tile and in memory
 static const struct Target kWord = {MTLPixelFormatInvalid, V3D_OUTPUT_IMAGE_FORMAT_R32UI, V3D_INTERNAL_TYPE_32UI, 1, NO, kUnsigned};
 
+/// Pixels of so many bytes as whole numbers without a sign: nothing converts such a number on its way from memory into the tile and back, whatever the bits mean to the picture's own
+/// format. (Mesa copies so too: get_compatible_tlb_format() of v3dv_meta_copy.c, choose_tlb_format() of v3dvx_meta_common.c.) NULL: there are no such pixels
+static const struct Target *targetOfBytes(NSUInteger bytes)
+{
+    static const struct Target one = {MTLPixelFormatInvalid, V3D_OUTPUT_IMAGE_FORMAT_R8UI, V3D_INTERNAL_TYPE_8UI, 1, NO, kUnsigned},
+        two = {MTLPixelFormatInvalid, V3D_OUTPUT_IMAGE_FORMAT_R16UI, V3D_INTERNAL_TYPE_16UI, 1, NO, kUnsigned},
+        eight = {MTLPixelFormatInvalid, V3D_OUTPUT_IMAGE_FORMAT_RGBA16UI, V3D_INTERNAL_TYPE_16UI, 2, NO, kUnsigned},
+        sixteen = {MTLPixelFormatInvalid, V3D_OUTPUT_IMAGE_FORMAT_RGBA32UI, V3D_INTERNAL_TYPE_32UI, 4, NO, kUnsigned};
+    return bytes == 1 ? &one : bytes == 2 ? &two : bytes == 4 ? &kWord : bytes == 8 ? &eight : bytes == 16 ? &sixteen : NULL;
+}
+
 static uint32_t tileSizeCode(uint32_t pixels)
 {
     return pixels == 64 ? 3 : pixels == 32 ? 2 : pixels == 16 ? 1 : 0;
@@ -289,10 +303,46 @@ static uint32_t tileSizeCode(uint32_t pixels)
 
 #pragma mark Lists
 
+_Atomic int BroadcomV3D71Halves = -1;
+
+/// Whether a pass may have its tiles in two halves of the GPU's memory for them. While one tile is stored the GPU draws the next into the other half, where it would wait for the store else: that pays where the
+/// memory is slow, as others keep it busy, and there is enough to calculate for a pixel. The tiles are half as large for it, so there are twice as many. (Mesa has it as "double buffer": v3dv_cmd_buffer.c.)
+/// OFF, a question to the chip: V3DHALVES=1, the start argument v3dhalves=1, or "pace halves=1" (BroadcomV3D71Told.m). 2, for tools: also passes that load, or
+/// store the copy for sampling as well
+static int inHalves(void)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *const said = getenv("V3DHALVES");
+        char arguments[1024] = "";
+        size_t size = sizeof(arguments) - 1;
+        const int on = said != NULL ? atoi(said) : sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && strstr(arguments, "v3dhalves=1") != NULL;
+        int not = -1;
+        atomic_compare_exchange_strong(&BroadcomV3D71Halves, &not, on);
+    });
+    return atomic_load_explicit(&BroadcomV3D71Halves, memory_order_relaxed);
+}
+
+/// For tools, which find it by its name: from the next pass on
+__attribute__((visibility("default"))) void BroadcomV3D71HalvesTurn(int how)
+{
+    inHalves(); // (what the environment says is asked before)
+    atomic_store(&BroadcomV3D71Halves, how);
+}
+
+/// Since the process began: jobs whose tiles were halved, and those with something to draw whose were not. (Tools find it by its name)
+static _Atomic uint64_t gHalved[2];
+__attribute__((visibility("default"))) void BroadcomV3D71HalvesCounts(uint64_t *counts)
+{
+    counts[0] = atomic_load(&gHalved[0]);
+    counts[1] = atomic_load(&gHalved[1]);
+}
+
 /// The binner's memory for a picture of so many tiles in which nothing much is drawn. As Mesa's v3d_tile_alloc_sizes(): the lists'
 /// first pieces, the two pieces of 4 KiB that the binner takes before it can say that it is out of memory, and something to go on.
 static void binnerBytes(uint32_t tiles, uint32_t *state, uint32_t *lists)
 {
+    tiles *= inHalves() ? 2 : 1; // (which is decided when the lists are written)
     const uint32_t first = tiles * kTileListsFirst;
     *state = tiles * kTileStateBytes;
     *lists = (first + 4095) / 4096 * 4096 + 8192 + MIN(first / 2, 512u * 1024);
@@ -644,15 +694,46 @@ static BOOL nameGroups(const struct Pass *pass, const struct Covers *covers, uin
     return 2 * doubts <= most; // an empty one is loaded and stored for nothing
 }
 
+/// Whether the tiles of a pass are halved: none of what it draws into is loaded in any of its tiles (a load waits for the store before it, so nothing would be won), there is something to store, and nothing
+/// that goes by a tile's size elsewhere: no depths, no samples, no memory of functions, no copy for sampling stored beside, not some areas alone. And the binner's memory is enough for twice as many
+static BOOL mayHalve(const struct Pass *pass, const struct Covers *covers, const struct BroadcomV3D71Cells *only, const struct BroadcomV3D71Draw *draw, uint32_t stateBytes, uint32_t listsBytes)
+{
+    const int how = inHalves();
+    if (how == 0 || only != NULL || draw->binStart == draw->binEnd || pass->samples4 || pass->samples2 || pass->dataBytes != 0 || pass->layers > 1 || pass->zs.depth.address != 0 || pass->zs.stencil.address != 0
+        || pass->tileWidth * pass->tileHeight <= 256) {
+        return NO;
+    }
+    BOOL stores = NO;
+    for (uint32_t i = 0; i < pass->targets; i++) {
+        const struct Colour *const c = &pass->colours[i];
+        if (c->target == NULL) {
+            continue;
+        }
+        const struct BroadcomV3D71Box all = {0, 0, (uint16_t)MIN(pass->width, c->picture.width), (uint16_t)MIN(pass->height, c->picture.height), 0, false};
+        if ((c->storesCopy && how < 2) || (c->loads && how < 2 && (covers == NULL || !BroadcomV3D71Covers(covers->boxes, covers->count, i, all)))) {
+            return NO;
+        }
+        stores |= c->stores;
+    }
+    const uint32_t tiles = 2 * ((pass->width + pass->tileWidth - 1) / pass->tileWidth) * ((pass->height + pass->tileHeight - 1) / pass->tileHeight);
+    return stores && stateBytes >= tiles * kTileStateBytes && listsBytes >= tiles * kTileListsFirst + 8192;
+}
+
 /// Writes the lists of a pass: the renderer's, and the binner's if `draw` has none yet, which is then that of a pass in which
 /// nothing is drawn. `head` is where a list that there is begins: its start is written anew, for the frame of `told`. (NULL: it is not known where, and the frame is the whole pass.)
 /// `state` and `lists` are the GPU's addresses of the binner's memory. `covers` may be NULL. `only`, unless it is NULL: the groups that touch these cells are drawn, and no others.
 /// YES: the groups of tiles are those of `named`, not those that the kext leaves.
 static BOOL writeLists(struct List *l, const struct Pass *whole, uint8_t *head, struct Pass *told, const struct Covers *covers, const struct BroadcomV3D71Cells *only, uint32_t state, uint32_t lists, uint32_t listsBytes, struct BroadcomV3D71Draw *draw,
-                       struct Named *named)
+                       struct Named *named, struct TileRows *rows)
 {
     // Tiles that no draw can reach are left as they are in memory, unless the pass gives them something else. A copy for sampling has the pixels outside too: the job has it made current
     // before it runs.
+    struct Pass halved = *whole;
+    if (mayHalve(whole, covers, only, draw, lists - state, listsBytes)) {
+        halved.halves = YES;
+        *(halved.tileWidth == halved.tileHeight ? &halved.tileHeight : &halved.tileWidth) /= 2; // (64 x 64, 64 x 32, 32 x 32 and so on, as tileSize() has them)
+        whole = &halved;
+    }
     const BOOL all = only == NULL && givesAllTiles(whole);
     *told = framed(whole, all || (draw->binStart != draw->binEnd && head == NULL));
     const struct Pass *pass = told;
@@ -682,6 +763,9 @@ static BOOL writeLists(struct List *l, const struct Pass *whole, uint8_t *head, 
 
     const uint32_t spares = coveredIn(pass, covers, groupX, groupY, firstX, firstY, endX, endY);
     const BOOL twoLists = only == NULL && nameGroups(pass, covers, spares, all, groupX, groupY, firstX, firstY, endX, endY, named);
+    // The draws cover every pixel that is loaded of a colour: no tile is empty, and the kext need not look for such ones (0.1 to 0.2 ms of a screen, by estimate). The groups are named here then, or
+    // nobody would know which were drawn, and the whole picture would count as changed
+    const BOOL full = !twoLists && only == NULL && !all && spares != 0 && draw->binStart != draw->binEnd;
     if (only != NULL) {
         named->groupWidth = (uint8_t)groupWidth;
         named->groupHeight = (uint8_t)groupHeight;
@@ -712,7 +796,7 @@ static BOOL writeLists(struct List *l, const struct Pass *whole, uint8_t *head, 
     // The renderer's list: the common part first, the depth's and stencil's clear values last (v3dX(emit_rcl))
     draw->renderStart = here(l, 32);
     put_command(l, TILE_RENDERING_MODE_CFG_COMMON, .image_width_pixels = width, .image_height_pixels = height, .number_of_render_targets = pass->targets,
-        .early_z_disable = !testsEarly(whole),
+        .early_z_disable = !testsEarly(whole), .double_buffer_in_non_ms_mode = pass->halves,
         .early_z_test_and_update_direction = pass->way == kFarther ? EARLY_Z_DIRECTION_GT_GE : EARLY_Z_DIRECTION_LT_LE,
         .internal_depth_type = pass->zs.internal, .multisample_mode_4x = pass->samples4,
         .log2_tile_width = tileSizeCode(tileWidth), .log2_tile_height = tileSizeCode(tileHeight));
@@ -761,7 +845,7 @@ static BOOL writeLists(struct List *l, const struct Pass *whole, uint8_t *head, 
         place(l, named->at, named->covered);
     }
     put_command(l, START_ADDRESS_OF_GENERIC_TILE_LIST, .start = tile[0], .end = tileEnd[0]);
-    if (!twoLists && only == NULL && !all && draw->binStart != draw->binEnd && across * down <= kMostTilesOfKext) {
+    if (!twoLists && !full && only == NULL && !all && draw->binStart != draw->binEnd && across * down <= kMostTilesOfKext) {
         // and of those that are left only the ones in which something was drawn, which the kext knows when they are sorted. (If it can:
         // -drawPass.) A caret that blinks is two tiles of 510.
         draw->tilesAcross = (uint16_t)across;
@@ -782,7 +866,23 @@ static BOOL writeLists(struct List *l, const struct Pass *whole, uint8_t *head, 
             bytes += putGroup(groups + bytes, x, y);
         }
     }
+    if (full) {
+        named->groupWidth = (uint8_t)groupWidth;
+        named->groupHeight = (uint8_t)groupHeight;
+        named->keeps = YES;
+        named->spares = spares;
+        named->covered = bytes;
+        named->others = 0;
+        memcpy(named->at, groups, bytes);
+    }
     place(l, twoLists || only != NULL ? named->at + named->covered : groups, twoLists || only != NULL ? named->others : bytes); // all at once
+    const uint8_t *const placed = twoLists || only != NULL ? named->at : groups;
+    *rows = (struct TileRows){UINT32_MAX, 0};
+    for (uint32_t i = 0; i < (twoLists || only != NULL ? named->covered + named->others : bytes); i += V3D71_SUPERTILE_COORDINATES_length) {
+        const uint32_t y = placed[i + 2];
+        rows->first = MIN(rows->first, y * groupY);
+        rows->end = MAX(rows->end, (y + 1) * groupY); // the tiles' end, which may be behind the pass's: a picture that is larger than the pass is stored up to there
+    }
     put_command(l, END_OF_RENDERING);
     draw->renderEnd = here(l, 1);
     if (l->limit - l->used < kReadAhead) {
@@ -791,7 +891,7 @@ static BOOL writeLists(struct List *l, const struct Pass *whole, uint8_t *head, 
     draw->tileState = state;
     draw->tileLists = lists;
     draw->tileListsBytes = listsBytes;
-    return twoLists || only != NULL;
+    return twoLists || full || only != NULL;
 }
 
 void BroadcomV3D71StartBinning(struct List *list, const struct Pass *pass)
@@ -1083,6 +1183,76 @@ enum { kCountersBytes = 1 << 14, kCountersApart = 1024, kCountersTogether = 8 };
 
 @end
 
+#pragma mark Draws that nobody sees
+
+_Atomic BOOL BroadcomV3D71HidesNothing;
+
+/// 0: all draws are drawn. 1. 2: also through windows where that costs more
+static int hides(void)
+{
+    static int how;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        how = !BroadcomV3D71IsOn("V3DHIDDEN", "v3dhidden=0") ? 0 : getenv("V3DHIDDEN") != NULL ? MAX(atoi(getenv("V3DHIDDEN")), 1) : 1;
+    });
+    return atomic_load_explicit(&BroadcomV3D71HidesNothing, memory_order_relaxed) ? 0 : how;
+}
+
+enum { kMostAround = 32 }; // draws of a job that go through windows: their commands have room behind the renderer's list
+
+/// What is done with the commands of such a draw, and what they were
+struct Hid {
+    struct Put put;
+    uint32_t windows;               // 0: it is left out
+    struct Clip at[kBroadcomV3D71MostWindows], window; // the second is the one that the list has told, for the draws after it
+    BOOL taken, keepsNames;
+    uint8_t vertices[V3D71_BASE_VERTEX_BASE_INSTANCE_length], primitives[V3D71_INDEXED_INSTANCED_PRIM_LIST_length], names[kNamesBytes];
+};
+_Static_assert(V3D71_VERTEX_ARRAY_INSTANCED_PRIMS_length <= V3D71_INDEXED_INSTANCED_PRIM_LIST_length && V3D71_VERTEX_ARRAY_PRIMS_length >= V3D71_BRANCH_length && V3D71_INDEXED_PRIM_LIST_length >= V3D71_BRANCH_length,
+               "each draw's command has room in struct Hid, and for a branch");
+
+static struct {
+    _Atomic uint64_t leftOut, cut, pixels, copies, bytes;
+} gHidden;
+
+/// V3DUNSEENCOPIES=1, for tests: the copies for sampling of what only hidden draws sample are made too
+static BOOL makesUnseen(void)
+{
+    static BOOL makes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *said = getenv("V3DUNSEENCOPIES");
+        makes = said != NULL && atoi(said) != 0;
+    });
+    return makes;
+}
+
+void BroadcomV3D71UnseenCopies(uint64_t counts[2])
+{
+    counts[0] = atomic_load(&gHidden.copies);
+    counts[1] = atomic_load(&gHidden.bytes);
+}
+
+void BroadcomV3D71HiddenCounts(uint64_t counts[3])
+{
+    counts[0] = atomic_load(&gHidden.leftOut);
+    counts[1] = atomic_load(&gHidden.cut);
+    counts[2] = atomic_load(&gHidden.pixels);
+}
+
+NSString *BroadcomV3D71HiddenText(void)
+{
+    static uint64_t last[5]; // (one thread at a time says what v3dperf has to say)
+    uint64_t now[5];
+    BroadcomV3D71HiddenCounts(now);
+    BroadcomV3D71UnseenCopies(now + 3);
+    const uint64_t leftOut = now[0] - last[0], cut = now[1] - last[1], pixels = now[2] - last[2], copies = now[3] - last[3], bytes = now[4] - last[4];
+    memcpy(last, now, sizeof(last));
+    return leftOut + cut + copies == 0 ? nil
+        : [NSString stringWithFormat:@"v3dperf: %llu draws were left out as later ones cover them, and %llu drawn around what covers them: %.0f areas of 64 x 64 less to colour; %llu textures that no other draw samples"
+                                     @" were not copied for sampling, %.1f MB", leftOut, cut, (double)pixels / 4096, copies, (double)bytes / 1e6];
+}
+
 /// For v3dperf: what looking for covered tiles beforehand takes of the processor's time
 static void noteLooks(BroadcomV3D71Device *device, uint32_t vertices, BOOL covers, uint64_t nanoseconds)
 {
@@ -1163,6 +1333,8 @@ static void noteLooks(BroadcomV3D71Device *device, uint32_t vertices, BOOL cover
 
 - (BOOL)writeLists
 {
+    BROADCOMV3D71_PACE(Lists);
+    BroadcomV3D71PaceCounts(kPaceListsMade, 0);
     const uint32_t base = (uint32_t)_memory.gpuAddress;
     struct List list = {.bytes = _memory.contents, .limit = kListsBytes, .address = base};
     _draw.coordinates = 0;
@@ -1171,8 +1343,19 @@ static void noteLooks(BroadcomV3D71Device *device, uint32_t vertices, BOOL cover
     }
     BroadcomV3D71BeginPacking();
     struct Named named;
-    _named = writeLists(&list, &_pass, _head, &_inFrame, _covers.bytes, _only.bytes, base + _stateAt, base + _listsAt, _listsLength, &_draw, &named) && named.keeps ? [NSData dataWithBytes:&named length:sizeof(named)] : nil;
+    if (_pass.halves) { // (it is decided anew each time)
+        _pass.halves = NO;
+        _pass.tileWidth = _tile[0];
+        _pass.tileHeight = _tile[1];
+    }
+    _tile[0] = _pass.tileWidth;
+    _tile[1] = _pass.tileHeight;
+    _named = writeLists(&list, &_pass, _head, &_inFrame, _covers.bytes, _only.bytes, base + _stateAt, base + _listsAt, _listsLength, &_draw, &named, &_rows) && named.keeps ? [NSData dataWithBytes:&named length:sizeof(named)] : nil;
     _listsUsed = list.used;
+    _pass.halves = _inFrame.halves; // (all that asks later which tiles were drawn goes by the pass's)
+    _pass.tileWidth = _inFrame.tileWidth;
+    _pass.tileHeight = _inFrame.tileHeight;
+    [self putsHidden];
     _draw.handle = _draw.coordinates != 0 ? _memory.handle : 0;
     return !list.full && BroadcomV3D71UnpackedWhat == NULL;
 }
@@ -1256,7 +1439,11 @@ const uint8_t *BroadcomV3D71LookedAt(void *who, uint32_t address, uint32_t bytes
         }
         if (buffer != nil && !CFSetContainsValue(looks->seen, (__bridge const void *)buffer)) {
             CFSetAddValue(looks->seen, (__bridge const void *)buffer);
-            [buffer.memory syncWritten:YES]; // what the jobs before wrote
+            BroadcomV3D71Memory *const its = buffer.memory;
+            if (its.programs && !its.uncached) { // else it is no call
+                BROADCOMV3D71_PACE(Flushes);
+                [its syncWritten:YES]; // what the jobs before wrote
+            }
         }
         const uint32_t place = looks->looks++ % most;
         looks->last[place].bytes = from;
@@ -1282,11 +1469,161 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
     return all;
 }
 
+- (void)dealloc
+{
+    for (NSUInteger i = 0; i < _foundCount; i++) {
+        free(_found[i].boxes);
+    }
+    free(_found);
+}
+
+/// Where it is kept what is found of one of `reaches`. NULL: nowhere
+- (struct Found *)foundOf:(NSUInteger)draw
+{
+    for (BroadcomV3D71Job *part in _foundIn) {
+        const NSUInteger count = part.reaches.length / sizeof(struct BroadcomV3D71Reach);
+        if (draw < count) {
+            return [part foundOf:draw];
+        }
+        draw -= count;
+    }
+    return _foundIn == nil && draw < _foundCount ? &_found[draw] : NULL;
+}
+
+/// BroadcomV3D71Boxes() of `reach`, one of its `reaches`. For passes that are drawn together the answer is kept: from when a pass's turn has come, or it could run as well, until it is drawn no job runs that writes
+/// what its vertices read (-onlyDraws)
+- (uint32_t)boxesOf:(NSUInteger)draw is:(const struct BroadcomV3D71Reach *)reach looks:(struct Looks *)looks into:(struct BroadcomV3D71Box *)boxes most:(uint32_t)most
+{
+    struct Found *const found = [self foundOf:draw];
+    if (found == NULL) {
+        return BroadcomV3D71Boxes(reach, BroadcomV3D71LookedAt, looks, boxes, most);
+    }
+    if (!found->known) {
+        struct BroadcomV3D71Box all[kMostBoxes];
+        const uint32_t count = BroadcomV3D71Boxes(reach, BroadcomV3D71LookedAt, looks, all, kMostBoxes);
+        if (count != 0 && (found->boxes = malloc(count * sizeof(all[0]))) == NULL) {
+            return BroadcomV3D71Boxes(reach, BroadcomV3D71LookedAt, looks, boxes, most);
+        }
+        if (count != 0) {
+            memcpy(found->boxes, all, count * sizeof(all[0]));
+        }
+        found->count = (uint8_t)count;
+        found->known = YES;
+    }
+    if (found->count > most) { // (as BroadcomV3D71Boxes() has it then)
+        boxes[0] = (struct BroadcomV3D71Box){reach->left, reach->top, reach->right, reach->bottom, 0, false};
+        return 1;
+    }
+    if (found->count != 0) {
+        memcpy(boxes, found->boxes, found->count * sizeof(*boxes));
+    }
+    return found->count;
+}
+
+- (BOOL)addsReached:(struct BroadcomV3D71Cells *)cells among:(const struct BroadcomV3D71Cells *)others until:(double)enough following:(uint32_t *)vertices
+{
+    if ([self makesWhatIsLate] != nil) { // (its draws have their programs by now, or get them here)
+        return NO;
+    }
+    const struct BroadcomV3D71Reach *const all = _reaches.bytes;
+    const NSUInteger count = _reaches.length / sizeof(*all);
+    if (_foundIn == nil && _found == NULL && count != 0 && (_found = calloc(count, sizeof(*_found))) != NULL) {
+        _foundCount = count;
+    }
+    BOOL known = _reachesAll && count != 0;
+    struct Looks looks = {.kept = _kept, .seen = CFSetCreateMutable(NULL, 0, NULL)};
+    // First those that cover: they are large, mostly, and the job itself looks at them before all others (-seesWhatIsCovered)
+    for (NSUInteger n = 0; n < 2 * count; n++) {
+        const NSUInteger i = n % count;
+        if ((all[i].covers != 0) != (n < count)) {
+            continue;
+        }
+        const struct Found *const found = [self foundOf:i];
+        const uint32_t costs = found != NULL && found->known ? 0 : all[i].count;
+        // (what may reach all of its window, which is mostly the whole picture, says nothing of what is drawn: a window's shadow has 168 vertices, which nobody follows)
+        if (!BroadcomV3D71Follows(&all[i]) || costs > *vertices) {
+            known = NO;
+            continue;
+        }
+        *vertices -= costs;
+        struct BroadcomV3D71Box boxes[kMostBoxes];
+        const uint32_t many = [self boxesOf:i is:&all[i] looks:&looks into:boxes most:kMostBoxes];
+        if (many == 1 && !boxes[0].drawn && boxes[0].left == all[i].left && boxes[0].top == all[i].top && boxes[0].right == all[i].right && boxes[0].bottom == all[i].bottom) {
+            known = NO;
+            continue;
+        }
+        for (uint32_t b = 0; b < many; b++) {
+            BroadcomV3D71AddCells(cells, boxes[b].left, boxes[b].top, boxes[b].right, boxes[b].bottom);
+        }
+        struct BroadcomV3D71Cells here = *cells;
+        if (others != NULL) {
+            BroadcomV3D71MeetCells(&here, others);
+        }
+        if (BroadcomV3D71CountCells(&here) >= enough) {
+            known = NO;
+            break;
+        }
+    }
+    CFRelease(looks.seen);
+    return known;
+}
+
+/// What -seesWhatIsCovered has found out of a job's draws
+struct Findings {
+    __unsafe_unretained BroadcomV3D71Job *job;
+    const struct BroadcomV3D71Reach *all;
+    struct Covers covers;                 // the boxes of those that were followed, one draw's after the other's
+    struct BroadcomV3D71Box *reach;       // of each draw what it may reach together: of one that was not followed its whole window
+    struct Own { uint8_t from, count; BOOL looked; } *own; // and which boxes are its
+    struct Looks looks;
+    uint32_t tileWidth, tileHeight;
+    uint32_t worth, vertices;             // so many vertices may be followed, and were
+    uint32_t forHidden;                   // and so many more, of draws that may be hidden, or that decide what is
+    NSUInteger lastCover;                 // the last draw that covers a tile of the first colour
+    BOOL any, spares;                     // one covers a tile; and one that spares it the load
+};
+
+static void findsReach(struct Findings *f, NSUInteger i)
+{
+    const uint32_t before = f->covers.count;
+    f->vertices += f->all[i].record != 0 ? f->all[i].count : 0;
+    f->covers.count += [f->job boxesOf:i is:&f->all[i] looks:&f->looks into:f->covers.boxes + before most:kMostBoxes - before];
+    for (uint32_t b = before; b < f->covers.count; b++) {
+        const struct BroadcomV3D71Box *box = &f->covers.boxes[b];
+        const uint32_t tiles = box->covers != 0 && box->right > box->left && box->bottom > box->top ? (uint32_t)((box->right - box->left) / f->tileWidth) * (uint32_t)((box->bottom - box->top) / f->tileHeight) : 0;
+        f->any |= tiles != 0;
+        f->spares |= tiles != 0 && !f->all[i].afterReader;
+        f->worth += tiles / kTilesForAVertex;
+        if (tiles != 0 && (box->covers & 1) != 0) {
+            f->lastCover = MAX(f->lastCover, i);
+            f->forHidden = MIN(MAX(f->forHidden, (uint32_t)(box->right - box->left) * (uint32_t)(box->bottom - box->top) / 4096 / kAreasForAVertex), (uint32_t)kMostForHidden);
+        }
+    }
+    f->reach[i] = aroundAll(f->covers.boxes + before, f->covers.count - before);
+    f->own[i] = (struct Own){(uint8_t)before, (uint8_t)(f->covers.count - before), YES};
+}
+
+/// The boxes for the question which tiles need no load: what a draw covers after one of its pass that reads the tile is not among them, as that one needs what was there
+static struct Covers forLoads(const struct Findings *f, NSUInteger count)
+{
+    struct Covers loads = f->covers;
+    for (NSUInteger i = 0; i < count; i++) {
+        for (uint32_t b = 0; f->all[i].afterReader && b < f->own[i].count; b++) {
+            loads.boxes[f->own[i].from + b].covers = 0;
+        }
+    }
+    return loads;
+}
+
 /// Looks at what the draws cover, now that what their vertices are made of is final, and writes the lists anew if that spares them a load. NO: they do not fit
 - (BOOL)seesWhatIsCovered
 {
+    BROADCOMV3D71_PACE(Covers);
     NSData *reaches = _reaches;
     _reaches = nil;
+    NSData *const putsKept = self.puts;
+    self.puts = nil;
+    _unseen = nil;
     // (a program that writes buffers could change what a vertex program reads as the GPU draws; it runs once for sorting and once more for each tile)
     static BOOL loadsAll, looksAtAll;
     static dispatch_once_t once;
@@ -1299,16 +1636,12 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
     if (reaches == nil || loadsAll || _layers != nil || _stored.count != 0 || _imaged.count != 0 || self.vertexWrites) {
         return YES;
     }
-    struct Covers covers = {.all = _reachesAll};
-    struct Looks looks = {.kept = _kept, .seen = CFSetCreateMutable(NULL, 0, NULL)};
     const struct BroadcomV3D71Reach *all = reaches.bytes;
     const NSUInteger count = reaches.length / sizeof(*all);
     // First those that can cover, as it takes the processor thousands of instructions for a draw: a tile at least, or the others do not matter; and none does if they cover all.
     // To follow a vertex takes a Pi's processor some 6 us, and a tile is loaded in 0.5 (a film of 1920 x 1080: 6.86 ms and 6.59 without), or in 12 while others keep the memory
     // busy. So a pass gets one vertex for so many tiles that its covering draws may reach, and as many again for what they are found to cover. Four vertices for each
     // tile covered, and 96 to begin with, take a fifth of WindowServer's time while a window is dragged.
-    BOOL any = NO, whole = NO;
-    uint32_t followed = 0;
     struct BroadcomV3D71Box reached = {UINT16_MAX, UINT16_MAX, 0, 0, 0, false};
     for (NSUInteger i = 0; i < count; i++) {
         if (all[i].covers != 0) {
@@ -1320,63 +1653,91 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
     }
     const uint32_t wide = MIN(reached.right, _pass.width) > reached.left ? MIN(reached.right, _pass.width) - reached.left : 0;
     const uint32_t high = MIN(reached.bottom, _pass.height) > reached.top ? MIN(reached.bottom, _pass.height) - reached.top : 0;
-    // What the draws may reach together: of one that is not looked at below its whole window. (Passes that are drawn together have more draws than are noted of one)
+    // (Passes that are drawn together have more draws than are noted of one)
     struct BroadcomV3D71Box few[kMostReaches], *const reach = count <= kMostReaches ? few : malloc(count * sizeof(*reach));
-    if (reach == NULL) {
-        CFRelease(looks.seen);
+    struct Own fewOwn[kMostReaches], *const own = count <= kMostReaches ? fewOwn : malloc(count * sizeof(*own));
+    if (reach == NULL || own == NULL) {
+        free(reach != few ? reach : NULL);
+        free(own != fewOwn ? own : NULL);
         return YES;
     }
     for (NSUInteger i = 0; i < count; i++) {
         reach[i] = (struct BroadcomV3D71Box){all[i].left, all[i].top, all[i].right, all[i].bottom, 0, false};
+        own[i] = (struct Own){0};
     }
-    const uint64_t began = BroadcomV3D71PerfWanted() || getenv("V3DLOOKS") != NULL ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
-    uint32_t vertices = 0, worth = looksAtAll ? UINT32_MAX / 2 : wide * high / (_pass.tileWidth * _pass.tileHeight) / kTilesForAVertex;
-    for (int k = 0; k < 2 && (k == 0 || (any && !whole)); k++) {
-        for (NSUInteger i = 0; i < count; i++) {
+    struct BroadcomV3D71ToldCalls *const told = BroadcomV3D71ToldNow(); // (a picture is told job by job with v3dperf=3 too)
+    const BOOL noted = BroadcomV3D71PerfWanted() || getenv("V3DLOOKS") != NULL;
+    const uint64_t began = noted || told != NULL ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+    struct Findings f = {.job = self, .all = all, .covers = {.all = _reachesAll}, .reach = reach, .own = own, .looks = {.kept = _kept, .seen = CFSetCreateMutable(NULL, 0, NULL)}, .tileWidth = _pass.tileWidth,
+                          .tileHeight = _pass.tileHeight, .worth = looksAtAll ? UINT32_MAX / 2 : wide * high / (_pass.tileWidth * _pass.tileHeight) / kTilesForAVertex};
+    const struct Put *const puts = putsKept.length / sizeof(*puts) == count ? putsKept.bytes : NULL;
+    struct Covers loads;
+    BOOL whole = NO, beyond = NO;
+    uint32_t vertices = 0; // of all draws until now, those too that are not followed
+    for (int k = 0; k < 2 && (k == 0 || (f.any && !whole)); k++) {
+        beyond = NO;
+        for (NSUInteger i = 0; i < count && !beyond; i++) {
             if ((all[i].covers != 0) != (k == 0)) {
                 continue;
             }
             vertices += all[i].record != 0 ? all[i].count : 0;
-            if (kMostBoxes - covers.count < 2 || vertices > worth) {
-                covers.all = NO;
-                break;
+            beyond = kMostBoxes - f.covers.count < 2 || vertices > f.worth;
+            if (!beyond) {
+                findsReach(&f, i);
             }
-            const uint32_t before = covers.count;
-            followed += all[i].record != 0 ? all[i].count : 0;
-            covers.count += BroadcomV3D71Boxes(&all[i], BroadcomV3D71LookedAt, &looks, covers.boxes + covers.count, kMostBoxes - covers.count);
-            for (uint32_t b = before; b < covers.count; b++) {
-                const struct BroadcomV3D71Box *box = &covers.boxes[b];
-                const uint32_t tiles = box->covers != 0 && box->right > box->left && box->bottom > box->top ? (uint32_t)((box->right - box->left) / _pass.tileWidth) * (uint32_t)((box->bottom - box->top) / _pass.tileHeight) : 0;
-                any |= tiles != 0;
-                worth += tiles / kTilesForAVertex;
-            }
-            reach[i] = aroundAll(covers.boxes + before, covers.count - before);
         }
-        whole = any;
+        f.covers.all &= !beyond;
+        loads = forLoads(&f, count);
+        whole = f.any;
         for (uint32_t i = 0; i < _pass.targets && whole; i++) {
             const struct BroadcomV3D71Box pixels = {0, 0, (uint16_t)_pass.width, (uint16_t)_pass.height, 0, false};
-            whole = _pass.colours[i].target == NULL || !_pass.colours[i].loads || BroadcomV3D71Covers(covers.boxes, covers.count, i, pixels);
+            whole = _pass.colours[i].target == NULL || !_pass.colours[i].loads || BroadcomV3D71Covers(loads.boxes, loads.count, i, pixels);
         }
-        covers.all &= k == 1 || !whole; // (then the others were not looked at)
+        f.covers.all &= k == 1 || !whole; // (then the others were not looked at)
     }
-    CFRelease(looks.seen);
+    // The vertices of a window's shadow are not followed, but they count, and with them it is too many before the draws come that fill the window: in one of six pictures of a dragged one two fills
+    // of 900 areas stayed whole. So some below what covers are looked at beyond that. (Not to count such a shadow would cost the processor the vertices of 50 words of text more.) First who reads the
+    // tile: one that nobody followed may read everywhere, and nothing below it is hidden. Then plain colours, those with the fewest vertices first.
+    static const uint32_t kAtMost[] = {UINT32_MAX, 6, 24, UINT32_MAX};
+    for (int k = 0; beyond && f.any && !whole && puts != NULL && k < 4; k++) {
+        for (NSUInteger i = 0; i < f.lastCover && kMostBoxes - f.covers.count >= 2; i++) {
+            const BOOL wanted = !own[i].looked && (k == 0 ? puts[i].reads : puts[i].spares && puts[i].plain && !puts[i].whole);
+            if (wanted && BroadcomV3D71Follows(&all[i]) && all[i].count <= MIN(f.forHidden, kAtMost[k])) {
+                const uint32_t left = f.forHidden - all[i].count;
+                findsReach(&f, i);
+                f.forHidden = left; // (whatever such a one covers itself)
+            }
+        }
+    }
+    CFRelease(f.looks.seen);
     if (began != 0) {
         const uint64_t took = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began;
-        noteLooks(_device, followed, any, took);
-        struct BroadcomV3D71ToldCalls *const told = BroadcomV3D71ToldNow();
+        BROADCOMV3D71_PACE(Measures);
+        if (noted) {
+            noteLooks(_device, f.vertices, f.any, took);
+        }
         if (told != NULL) {
             told->looked += took;
         }
     }
     const BOOL ends = _reachesAll && [self endsAt:aroundAll(reach, (uint32_t)count)];
-    if (reach != few) {
-        free(reach);
+    // Which draws nobody sees by that
+    struct BroadcomV3D71Layer *layers = NULL;
+    if (f.any && puts != NULL && _head != NULL && (layers = malloc(count * sizeof(*layers))) != NULL) {
+        for (NSUInteger i = 0; i < count; i++) {
+            layers[i] = (struct BroadcomV3D71Layer){.boxes = own[i].looked ? f.covers.boxes + own[i].from : NULL, .count = own[i].count, .window = {all[i].left, all[i].top, all[i].right, all[i].bottom, 0, false},
+                                                    .whole = puts[i].whole, .spares = puts[i].spares, .reads = puts[i].reads, .unknown = puts[i].unknown, .instructions = puts[i].instructions};
+        }
     }
-    if (!any && !ends) {
+    loads = forLoads(&f, count);
+    free(reach != few ? reach : NULL);
+    free(own != fewOwn ? own : NULL);
+    if (!f.any && !ends) {
         return YES;
     }
-    _covers = any ? [NSData dataWithBytes:&covers length:sizeof(covers)] : nil;
-    if (![self writeLists]) {
+    _covers = f.spares ? [NSData dataWithBytes:&loads length:sizeof(loads)] : nil;
+    if ((f.spares || ends) && ![self writeLists]) { // (else they are as they were)
+        free(layers);
         return NO;
     }
     // The clip windows are where the binner puts triangles, and none may go on past its frame. No draw loses a pixel by that
@@ -1389,7 +1750,142 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
             putClip(&l, right > clip->left && bottom > clip->top ? (struct Clip){NULL, clip->left, clip->top, right, bottom} : (struct Clip){0});
         }
     }
+    if (layers != NULL) {
+        [self leavesOut:layers of:puts count:(uint32_t)count within:ends];
+        free(layers);
+    }
     return YES;
+}
+
+/// What is done with the draws that nobody sees, or not all of. `within`: the clip windows end with the frame that the GPU is told of
+- (void)leavesOut:(const struct BroadcomV3D71Layer *)layers of:(const struct Put *)puts count:(uint32_t)count within:(BOOL)within
+{
+    struct BroadcomV3D71Hidden few[kMostReaches], *const hidden = count <= kMostReaches ? few : malloc(count * sizeof(*hidden));
+    const uint32_t found = hidden != NULL ? BroadcomV3D71Hides(layers, count, hides() > 1, hidden, count, kMostAround) : 0;
+    if (found == 0) {
+        free(hidden != few ? hidden : NULL);
+        return;
+    }
+    _hidden = [NSMutableData dataWithLength:found * sizeof(struct Hid)];
+    struct Hid *const all = _hidden.mutableBytes;
+    // In the order in which they are drawn. A draw that is left out takes the names of its programs with it, unless one that is drawn has the same
+    struct Hid *names = NULL;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        struct BroadcomV3D71Hidden *const one = n < found ? &hidden[found - 1 - n] : NULL;
+        const BOOL here = one != NULL && one->draw == i, gone = here && one->windows == 0;
+        if (names != NULL && puts[i].names == NULL && (!gone || puts[i].needed)) {
+            names->keepsNames = YES;
+        }
+        if (names != NULL && puts[i].names != NULL) {
+            names = NULL;
+        }
+        if (here) {
+            struct Hid *const hid = &all[n++];
+            hid->put = puts[i];
+            hid->keepsNames = !gone || puts[i].names == NULL || puts[i].needed;
+            hid->windows = one->windows;
+            names = gone && puts[i].names != NULL ? hid : names;
+            const uint32_t right = within ? MIN((uint32_t)layers[i].window.right, _inFrame.width) : layers[i].window.right, bottom = within ? MIN((uint32_t)layers[i].window.bottom, _inFrame.height) : layers[i].window.bottom;
+            hid->window = (struct Clip){NULL, layers[i].window.left, layers[i].window.top, right, bottom};
+            for (uint32_t k = 0; k < one->windows; k++) {
+                const struct BroadcomV3D71Box *const b = &one->at[k];
+                hid->at[k] = (struct Clip){NULL, MAX(b->left, hid->window.left), MAX(b->top, hid->window.top), MIN(b->right, right), MIN(b->bottom, bottom)};
+            }
+            if (gone) {
+                _unseen = _unseen ?: [NSMutableData dataWithLength:count * sizeof(BOOL)];
+                ((BOOL *)_unseen.mutableBytes)[i] = YES;
+            }
+            _leftOut += gone;
+            _cut += !gone;
+            _sparedPixels += one->pixels;
+        }
+        if (puts[i].ends) {
+            names = NULL;
+        }
+    }
+    free(hidden != few ? hidden : NULL);
+    atomic_fetch_add_explicit(&gHidden.leftOut, _leftOut, memory_order_relaxed);
+    atomic_fetch_add_explicit(&gHidden.cut, _cut, memory_order_relaxed);
+    atomic_fetch_add_explicit(&gHidden.pixels, _sparedPixels, memory_order_relaxed);
+    [self putsHidden];
+}
+
+/// Into the binner's list: nothing in the place of what is left out, and a way to where a draw is made once for each of its windows, which is behind the renderer's list. Called again
+/// whenever that is written anew
+- (void)putsHidden
+{
+    struct Hid *const all = _hidden.mutableBytes;
+    for (NSUInteger i = 0; i < _hidden.length / sizeof(*all); i++) {
+        struct Hid *const hid = &all[i];
+        const struct Put *const put = &hid->put;
+        if (!hid->taken) { // (what is there comes from memory that no cache holds, and is wanted again when the job is done)
+            hid->taken = YES;
+            memcpy(hid->primitives, put->primitives, put->bytes);
+            if (put->vertices != NULL) {
+                memcpy(hid->vertices, put->vertices, sizeof(hid->vertices));
+            }
+            if (!hid->keepsNames) {
+                memcpy(hid->names, put->names, sizeof(hid->names));
+            }
+        }
+        uint8_t nothing[sizeof(hid->primitives)];
+        memset(nothing, V3D71_NOP_opcode, sizeof(nothing));
+        if (hid->windows != 0) {
+            uint8_t made[(kBroadcomV3D71MostWindows + 1) * V3D71_CLIP_WINDOW_length + kBroadcomV3D71MostWindows * (sizeof(hid->vertices) + sizeof(hid->primitives)) + V3D71_BRANCH_length];
+            struct List l = {.bytes = made, .limit = sizeof(made)};
+            for (uint32_t k = 0; k < hid->windows; k++) {
+                if (hid->at[k].right <= hid->at[k].left || hid->at[k].bottom <= hid->at[k].top) {
+                    continue;
+                }
+                putClip(&l, hid->at[k]);
+                if (put->vertices != NULL) { // (which holds for one draw)
+                    place(&l, hid->vertices, sizeof(hid->vertices));
+                }
+                place(&l, hid->primitives, put->bytes);
+            }
+            putClip(&l, hid->window);
+            put_command(&l, BRANCH, .address = put->after);
+            const uint32_t to = (_listsUsed + 31) / 32 * 32;
+            if (l.full || to + l.used + kReadAhead > kListsBytes) {
+                memcpy(put->primitives, hid->primitives, put->bytes); // no room: all of it is drawn
+                if (put->vertices != NULL) {
+                    memcpy(put->vertices, hid->vertices, sizeof(hid->vertices));
+                }
+                continue;
+            }
+            memcpy((uint8_t *)_memory.contents + to, made, l.used);
+            _listsUsed = to + l.used;
+            struct List way = {.bytes = nothing, .limit = V3D71_BRANCH_length};
+            put_command(&way, BRANCH, .address = (uint32_t)_memory.gpuAddress + to);
+        }
+        memcpy(put->primitives, nothing, put->bytes);
+        memset(nothing, V3D71_NOP_opcode, sizeof(nothing));
+        if (put->vertices != NULL) {
+            memcpy(put->vertices, nothing, sizeof(hid->vertices));
+        }
+        if (!hid->keepsNames) {
+            memcpy(put->names, nothing, sizeof(hid->names));
+        }
+    }
+}
+
+/// When it has run: all draws are in the list again. It may run once more, after others have changed what the vertices are made of; and passes that were drawn as one are again each its own
+- (void)putsAllBack
+{
+    BROADCOMV3D71_PACE(Covers);
+    const struct Hid *const all = _hidden.bytes;
+    for (NSUInteger i = 0; i < _hidden.length / sizeof(*all); i++) {
+        const struct Put *const put = &all[i].put;
+        memcpy(put->primitives, all[i].primitives, put->bytes);
+        if (put->vertices != NULL) {
+            memcpy(put->vertices, all[i].vertices, sizeof(all[i].vertices));
+        }
+        if (!all[i].keepsNames) {
+            memcpy(put->names, all[i].names, sizeof(all[i].names));
+        }
+    }
+    _hidden = nil;
 }
 
 /// What the draws may reach is less than their windows say. NO: it saves the GPU no tile, or it is not known where the windows are in the binner's list
@@ -1448,6 +1944,27 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
 - (NSData *)lists
 {
     return [NSData dataWithBytes:_memory.contents length:_listsUsed];
+}
+
+- (uint32_t)draws
+{
+    return _pass.draws;
+}
+
+- (BOOL)makesDrawsLate
+{
+    return _encoder != nil || _baseWords.length != 0;
+}
+
+- (BOOL)keepsCachedMemory
+{
+    for (id kept in _kept) {
+        BroadcomV3D71Memory *const memory = [kept isKindOfClass:[BroadcomV3D71Buffer class]] ? [(BroadcomV3D71Buffer *)kept memory] : nil;
+        if (memory.programs && !memory.uncached) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 - (NSString *)dumpWithoutPictures
@@ -1619,6 +2136,8 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
     for (id kept in _kept) {
         if ([kept isKindOfClass:[BroadcomV3D71Memory class]] && [seen containsObject:kept]) {
             continue; // a copy that is sampled, which is there already
+        } else if (_withoutPictures && [kept isKindOfClass:[BroadcomV3D71Memory class]] && [(BroadcomV3D71Memory *)kept hasPicture]) {
+            [text appendFormat:@"span %llx %lx\n", [(BroadcomV3D71Memory *)kept gpuAddress], (unsigned long)[(BroadcomV3D71Memory *)kept length]]; // as the copy of what the pass draws into
         } else if ([kept isKindOfClass:[BroadcomV3D71Memory class]]) {
             piece([(BroadcomV3D71Memory *)kept gpuAddress], [(BroadcomV3D71Memory *)kept bytes], [(BroadcomV3D71Memory *)kept length]);
             [text appendString:BroadcomV3D71LostNote(kept)];
@@ -1644,6 +2163,7 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
 - (NSError *)run
 {
     if (_block != nil) {
+        BROADCOMV3D71_PACE(Others);
         return _block();
     }
     // Counts that go on from what the buffer holds, in 64 bits: the GPU counts in 32, from zero
@@ -1661,7 +2181,12 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
             }
         }];
     }
+    _leftOut = _cut = 0;
+    _sparedPixels = 0;
     NSError *error = [self drawPass];
+    if (_hidden != nil) {
+        [self putsAllBack];
+    }
     for (NSUInteger i = 0; error == nil && i < _byHand.length / sizeof(struct ByHand); i++) {
         if (!resolveByHand((const struct ByHand *)_byHand.bytes + i)) {
             error = failure(MTLCommandBufferErrorOutOfMemory, @"There was no memory for a resolve.");
@@ -1702,6 +2227,7 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
             [texture writtenWithCopy:with];
         }
     }
+    [self marks:NO];
     for (void (^edge)(void) in _edges) {
         edge();
     }
@@ -1717,6 +2243,12 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
     [self writeLists]; // no longer than they were
 }
 
+/// For V3DPICTURE: what of its draws nobody would have seen
+- (NSString *)hiddenText
+{
+    return _leftOut + _cut == 0 ? @"" : [NSString stringWithFormat:@", of which %u are left out and %u drawn around what covers them: %.0f areas of 64 x 64 less to colour", _leftOut, _cut, (double)_sparedPixels / 4096];
+}
+
 - (NSString *)drawnText
 {
     struct BroadcomV3D71Cells cells, whole;
@@ -1728,9 +2260,9 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
     }
     [self takesDrawnGroups:&drawn width:&groupWidth height:&groupHeight];
     const struct BroadcomV3D71ToldCalls *const calls = _told != nil ? &_told->calls : &(struct BroadcomV3D71ToldCalls){0};
-    return [NSString stringWithFormat:@"%u groups of %u x %u tiles of %u x %u, %u areas of 64 x 64, sorted into %u tiles, %u draws, %s%s; sorting %.3f and drawing %.3f ms, %.2f in calls",
+    return [NSString stringWithFormat:@"%u groups of %u x %u tiles of %u x %u, %u areas of 64 x 64, sorted into %u tiles, %u draws%@, %s%s; sorting %.3f and drawing %.3f ms, %.2f in calls",
                                       drawn.count, groupWidth, groupHeight, _pass.tileWidth, _pass.tileHeight, BroadcomV3D71CountCells(&cells),
-                                      (_inFrame.width + _pass.tileWidth - 1) / _pass.tileWidth * ((_inFrame.height + _pass.tileHeight - 1) / _pass.tileHeight), _pass.draws,
+                                      (_inFrame.width + _pass.tileWidth - 1) / _pass.tileWidth * ((_inFrame.height + _pass.tileHeight - 1) / _pass.tileHeight), _pass.draws, [self hiddenText],
                                       _pass.colours[0].stores ? "stores rows" : "stores no rows", _pass.colours[0].storesCopy ? ", stores the copy" : "", calls->sorting / 1e3, calls->drawing / 1e3,
                                       calls->nanoseconds / 1e6];
 }
@@ -1748,6 +2280,7 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
 /// The cells of its pictures that the job drew, or may have drawn, and those of them of which it surely drew every pixel. For a pass whose pictures are no larger than itself
 - (void)drawnCells:(struct BroadcomV3D71Cells *)cells whole:(struct BroadcomV3D71Cells *)whole
 {
+    BROADCOMV3D71_PACE(Drew);
     memset(cells, 0, sizeof(*cells));
     memset(whole, 0, sizeof(*whole));
     if (_ownBinning) {
@@ -1765,18 +2298,22 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
     const uint32_t x = groupWidth * _pass.tileWidth, y = groupHeight * _pass.tileHeight, cell = kBroadcomV3D71Cell;
     uint8_t at[kMostSupertiles * V3D71_SUPERTILE_COORDINATES_length]; // (all at once: they are in memory that no cache holds)
     memcpy(at, _named != nil ? ((const struct Named *)_named.bytes)->at : (const uint8_t *)_memory.contents + (_draw.coordinates - (uint32_t)_memory.gpuAddress), MIN((size_t)drawn.count * 3, sizeof(at)));
-    if (x % cell == 0 && y % cell == 0) {
+    // A group can go on past the frame that the GPU was told of, which ends behind the last tile that a draw reaches: what lies there is no tile of the job, and is neither drawn nor stored. (Counted as such, a
+    // column of tiles of the copy for sampling was said to be right that nobody had written)
+    const uint32_t endX = _inFrame.width, endY = _inFrame.height;
+    const BOOL endsWithCells = (endX % cell == 0 || endX == _pass.width) && (endY % cell == 0 || endY == _pass.height);
+    if (x % cell == 0 && y % cell == 0 && endsWithCells) {
         for (uint32_t k = 0; k < drawn.count; k++) {
-            BroadcomV3D71AddCells(cells, at[3 * k + 1] * x, at[3 * k + 2] * y, MIN((at[3 * k + 1] + 1) * x, _pass.width), MIN((at[3 * k + 2] + 1) * y, _pass.height));
+            BroadcomV3D71AddCells(cells, at[3 * k + 1] * x, at[3 * k + 2] * y, MIN((at[3 * k + 1] + 1) * x, endX), MIN((at[3 * k + 2] + 1) * y, endY));
         }
         *whole = *cells;
         return;
     }
-    // A group may have half a cell, in tiles of 64 x 32: its pixels are counted
+    // A group may have half a cell, in tiles of 64 x 32, and so may the frame at its end: the pixels are counted
     uint16_t pixels[kBroadcomV3D71MostCells][kBroadcomV3D71MostCells];
     memset(pixels, 0, sizeof(pixels));
     for (uint32_t k = 0; k < drawn.count; k++) {
-        const uint32_t left = at[3 * k + 1] * x, top = at[3 * k + 2] * y, right = MIN(left + x, _pass.width), bottom = MIN(top + y, _pass.height);
+        const uint32_t left = at[3 * k + 1] * x, top = at[3 * k + 2] * y, right = MIN(left + x, endX), bottom = MIN(top + y, endY);
         BroadcomV3D71AddCells(cells, left, top, right, bottom);
         for (uint32_t row = top / cell; row * cell < bottom && row < kBroadcomV3D71MostCells; row++) {
             for (uint32_t column = left / cell; column * cell < right && column < kBroadcomV3D71MostCells; column++) {
@@ -1793,7 +2330,7 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
     }
 }
 
-/// The groups of tiles that the job drew, how large they are and how many there may be, of a pass that kept the others. NO: it is not such a pass, or not known
+/// The groups of tiles that the job drew, how large they are and how many there may be, of a pass that kept the others. NO: it is not such a pass, or not known. (The last ones may go on past the frame's end)
 - (BOOL)takesDrawnGroups:(struct BroadcomV3D71DrawnGroups *)drawn width:(uint32_t *)width height:(uint32_t *)height
 {
     const struct BroadcomV3D71Draw *d = &_draw;
@@ -1820,6 +2357,7 @@ static struct BroadcomV3D71Box aroundAll(const struct BroadcomV3D71Box *boxes, u
 /// the CPU copy the whole screen for each picture.
 - (BOOL)tellsDrawnPartOf:(BroadcomV3D71Texture *)texture
 {
+    BROADCOMV3D71_PACE(Drew);
     struct BroadcomV3D71DrawnGroups drawn;
     uint32_t groupWidth, groupHeight;
     if (_layers != nil || _pass.samples4 || (_imaged != nil && [_imaged indexOfObjectIdenticalTo:texture] != NSNotFound)
@@ -1963,6 +2501,31 @@ static NSString *rowsText(const uint8_t *has, uint32_t across, uint32_t down)
     return YES;
 }
 
+/// Words of 32 bits in hexadecimal digits, one that comes again as "x3"
+static NSString *wordsText(NSData *data)
+{
+    NSMutableString *text = [NSMutableString string];
+    const uint8_t *bytes = data.bytes;
+    uint32_t word = 0, last = 0;
+    NSUInteger same = 0;
+    for (NSUInteger at = 0; at + 4 <= data.length + 4; at += 4) {
+        const BOOL more = at + 4 <= data.length;
+        if (more) {
+            memcpy(&word, bytes + at, 4);
+        }
+        if (same != 0 && more && word == last) {
+            same++;
+            continue;
+        }
+        if (same != 0) {
+            [text appendFormat:same > 1 ? @" %08xx%lu" : @" %08x", last, (unsigned long)same];
+        }
+        last = word;
+        same = 1;
+    }
+    return text;
+}
+
 - (void)tellsInto:(NSMutableArray<NSString *> *)lines names:(BroadcomV3D71ToldTextures *)names number:(unsigned)number since:(uint64_t)committed encodedSince:(uint64_t)made
 {
     const BroadcomV3D71ToldJob *told = _told;
@@ -2030,9 +2593,9 @@ static NSString *rowsText(const uint8_t *has, uint32_t across, uint32_t down)
         } else if ((coveredIn(&_inFrame, _covers.bytes, x, y, _draw.left, _draw.top, _draw.right, _draw.bottom) & 1) != 0) {
             spared = drawn.count;
         }
-        tiles = [NSString stringWithFormat:@"groups of %u x %u: %u of %u drawn, %u of them without a load; %u tiles of %u, in %@%s; a frame of %u x %u", groupWidth, groupHeight, drawn.count, groupsAcross * groupsDown, spared, all,
+        tiles = [NSString stringWithFormat:@"groups of %u x %u: %u of %u drawn, %u of them without a load; %u tiles of %u, in %@%s; a frame of %u x %u%@", groupWidth, groupHeight, drawn.count, groupsAcross * groupsDown, spared, all,
                                            across * down, boxText(drawn.left * x, drawn.top * y, MIN(drawn.right * x, pass->width), MIN(drawn.bottom * y, pass->height)),
-                                           _named != nil ? "; named by us, so empty ones are drawn too" : "", _inFrame.width, _inFrame.height];
+                                           _named != nil ? "; named by us, so empty ones are drawn too" : "", _inFrame.width, _inFrame.height, _leftOut + _cut != 0 ? [@"; its draws" stringByAppendingString:[self hiddenText]] : @""];
         groups = rowsText(has, groupsAcross, groupsDown);
     } else {
         tiles = [NSString stringWithFormat:@"%@ of its %u tiles", _ownBinning && pass->colours[0].loads ? @"none" : @"all", across * down];
@@ -2051,8 +2614,8 @@ static NSString *rowsText(const uint8_t *has, uint32_t across, uint32_t down)
     for (BroadcomV3D71Texture *texture in _sampled) {
         [sampled appendFormat:@" %@", [names nameOf:(id<MTLTexture>)texture]];
     }
-    [lines addObject:[NSString stringWithFormat:@"P%02u: into %@; %u x %u, tiles of %u x %u, %u colours without memory left out; %@; %u draws, %lu told, %u made as it runs, where they look is told of %s; samples%@", number, into,
-                                                pass->width, pass->height, pass->tileWidth, pass->tileHeight, (uint32_t)__builtin_popcount(pass->dropped), tiles, pass->draws, (unsigned long)told->draws.count, told->late, _looksAll ? "all" : "some",
+    [lines addObject:[NSString stringWithFormat:@"P%02u: into %@; %u x %u, tiles of %u x %u%s, %u colours without memory left out; %@; %u draws, %lu told, %u made as it runs, where they look is told of %s; samples%@", number, into,
+                                                pass->width, pass->height, pass->tileWidth, pass->tileHeight, pass->halves ? " in two halves of its memory" : "", (uint32_t)__builtin_popcount(pass->dropped), tiles, pass->draws, (unsigned long)told->draws.count, told->late, _looksAll ? "all" : "some",
                                                 sampled.length != 0 ? sampled : @" nothing"]];
     [lines addObject:[NSString stringWithFormat:@"P%02u: encoded from %.2f to %.2f ms; run %@; buffers written %lu, textures written %lu, counts %s", number,
                                                 ((double)told->encoderBegan - (double)made) / 1e6, ((double)told->encoderEnded - (double)made) / 1e6, times, (unsigned long)_stored.count,
@@ -2095,7 +2658,8 @@ static NSString *rowsText(const uint8_t *has, uint32_t across, uint32_t down)
         const NSUInteger at = n;
         [lines addObject:[NSString stringWithFormat:@"P%02u d%02lu: \"%@\" %@ / %@%@; %u vertices x %u; %s %@%@ window %@; samples%@%s", number, (unsigned long)n++, draw->label ?: @"",
                                                     draw->vertex, draw->fragment,
-                                                    draw->known ? [NSString stringWithFormat:@", %u instructions, %u lookups%s%s%s%s", draw->instructions, draw->lookups, draw->blends ? ", blends" : "",
+                                                    draw->known ? [NSString stringWithFormat:@", %u instructions%@, %u lookups%s%s%s%s", draw->instructions,
+                                                                                             draw->general != 0 ? [NSString stringWithFormat:@" for known numbers (%u for any)", draw->general] : @"", draw->lookups, draw->blends ? ", blends" : "",
                                                                                              draw->readsTile ? ", reads the tile" : "", draw->drops ? ", drops pixels" : "",
                                                                                              draw->reach.covers != 0 ? ", opaque" : ""] : @", programs not known yet",
                                                     draw->count, draw->instances, unknown ? "may reach all of" : "reaches",
@@ -2105,6 +2669,9 @@ static NSString *rowsText(const uint8_t *has, uint32_t across, uint32_t down)
                                                     draw->byNumbers ? " (or others, by numbers in buffers)" : ""]];
         if (reads.length != 0) {
             [lines addObject:[NSString stringWithFormat:@"P%02u d%02lu: looks at%@", number, (unsigned long)at, reads]];
+        }
+        for (NSUInteger k = 0; k < draw->numbers.count; k++) {
+            [lines addObject:[NSString stringWithFormat:@"P%02u d%02lu: numbers of buffer %@, %lu bytes:%@", number, (unsigned long)at, draw->numbersOf[k], (unsigned long)draw->numbers[k].length, wordsText(draw->numbers[k])]];
         }
     }
     CFRelease(looks.seen);
@@ -2149,6 +2716,7 @@ const char *BroadcomV3D71ListsFolder(void)
 
 - (NSError *)makesWhatIsLate
 {
+    BROADCOMV3D71_PACE(Late);
     if (_lateFailed != nil) {
         return _lateFailed;
     }
@@ -2205,13 +2773,29 @@ const char *BroadcomV3D71ListsFolder(void)
     return NO;
 }
 
-/// What the job draws into and samples, as it is now
-- (void)getsPictures
+/// Whether the job has a texture for its lookups alone, and draws into none of the same memory: `targets`. In doubt NO
+- (BOOL)onlyLooksInto:(BroadcomV3D71Texture *)texture of:(NSArray<BroadcomV3D71Texture *> *)targets
 {
-    // What is drawn into and resolved, first of all: the rows of what kernels wrote before
+    if (self.attachments == nil || _sampled == nil || [_sampled indexOfObjectIdenticalTo:texture] == NSNotFound) {
+        return NO;
+    }
+    for (BroadcomV3D71Texture *target in targets) {
+        if (target == texture || target.copyForSampling == texture.copyForSampling || target.memory == texture.memory) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+/// What is drawn into and resolved, first of all: the rows of what kernels wrote before, and of what the program put past them. What the job only samples is left as it is: its lookups are in the copy, which has these
+/// pixels, and where it is to be made anew -updateSampledIn: brings the rows first. (A film of a browser's: 10 ms of the processor for each picture that it uploads, for nobody)
+- (void)bringsRows
+{
+    BROADCOMV3D71_PACE(Copies);
     if (BroadcomV3D71AnyOwes()) {
+        NSArray<BroadcomV3D71Texture *> *const targets = _sampled.count != 0 ? self.targets : nil;
         for (id kept in _kept) {
-            if ([kept isKindOfClass:[BroadcomV3D71Texture class]]) {
+            if ([kept isKindOfClass:[BroadcomV3D71Texture class]] && ![self onlyLooksInto:kept of:targets]) {
                 [(BroadcomV3D71Texture *)kept bringRowsAllDrawn:[(BroadcomV3D71Texture *)kept heap] != nil && [self drawsAllOf:kept]]; // (which is asked of a heap's alone, as a pass may have hundreds)
             }
         }
@@ -2219,31 +2803,212 @@ const char *BroadcomV3D71ListsFolder(void)
             [texture bringRowsAllDrawn:texture.heap != nil && [self drawsAllOf:texture]];
         }
     }
-    // What is sampled, as it is now: the passes before this one have drawn
+}
+
+/// What of a copy the job reads. NULL: all of it, or that is not known
+- (const struct BroadcomV3D71Cells *)cellsOf:(BroadcomV3D71Copy *)copy
+{
+    const struct BroadcomV3D71Cells *cells = NULL;
+    for (BroadcomV3D71Asks *asks in _asks) {
+        cells = asks->copy == copy && asks->how >= 0 ? &asks->cells : cells;
+    }
+    return cells;
+}
+
+/// The copy of a texture that it samples, as the texture is now. YES: it was made anew
+- (BOOL)makesCopyOf:(BroadcomV3D71Texture *)texture
+{
+    BroadcomV3D71Copy *const copy = _asks != nil || _isAhead != nil ? texture.copyForSampling : nil;
+    if ((copy != nil && copy == _isAhead) || ![texture updateSampledIn:[self cellsOf:copy]]) {
+        return NO;
+    }
+    [_remade addObject:texture];
+    return YES;
+}
+
+/// What the job draws into and samples, as it is now: the passes before this one have drawn
+- (void)getsPictures
+{
+    [self bringsRows];
+    BROADCOMV3D71_PACE(Copies);
     _remade = [NSMutableSet set];
+    _unmade = nil;
     for (BroadcomV3D71Texture *texture in _sampled) {
-        const struct BroadcomV3D71Cells *cells = NULL;
-        BroadcomV3D71Copy *const copy = _asks != nil || _isAhead != nil ? texture.copyForSampling : nil;
-        if (copy != nil && copy == _isAhead) {
+        [self makesCopyOf:texture];
+    }
+}
+
+/// Whether a texture is sampled by those of its draws alone that are `hidden`, a BOOL for each. In doubt NO: a draw of which nobody noted what it samples, or that has got other textures since
+- (BOOL)samples:(BroadcomV3D71Texture *)texture onlyIn:(const BOOL *)hidden
+{
+    if (_putSamples == nil || self.renewed || makesUnseen()) {
+        return NO;
+    }
+    const struct PutSample *const all = _putSamples.bytes;
+    BOOL any = NO;
+    for (NSUInteger i = 0; i < _putSamples.length / sizeof(*all); i++) {
+        if (all[i].texture != texture) {
             continue;
         }
-        for (BroadcomV3D71Asks *asks in _asks) {
-            cells = asks->copy == copy && asks->how >= 0 ? &asks->cells : cells;
+        if (!hidden[all[i].draw]) {
+            return NO;
         }
-        if ([texture updateSampledIn:cells]) {
-            [_remade addObject:texture];
-        }
+        any = YES;
     }
+    return any;
 }
 
 - (NSError *)getsReady
 {
     NSError *error = [self makesWhatIsLate];
-    if (error == nil) {
-        [self getsPictures];
-        _isReady = YES;
+    if (error != nil) {
+        return error;
     }
-    return error;
+    const struct Put *const puts = self.puts.bytes;
+    const NSUInteger count = MIN(self.puts.length / sizeof(*puts), (NSUInteger)kMostReaches);
+    if (_putSamples == nil || count == 0) {
+        [self getsPictures];
+    } else {
+        // What covers its draws may be in a pass that is drawn with it, which nobody knows yet: the copies of what only draws sample that may be left out wait for that
+        [self bringsRows];
+        BROADCOMV3D71_PACE(Copies);
+        BOOL may[kMostReaches] = {NO};
+        for (NSUInteger i = 0; i < count; i++) {
+            may[i] = puts[i].spares;
+        }
+        _remade = [NSMutableSet set];
+        _unmade = nil;
+        for (BroadcomV3D71Texture *texture in _sampled) {
+            if ([self samples:texture onlyIn:may]) {
+                _unmade = _unmade ?: [NSMutableArray array];
+                [_unmade addObject:texture];
+            } else {
+                [self makesCopyOf:texture];
+            }
+        }
+    }
+    _isReady = YES;
+    return nil;
+}
+
+- (BOOL)lacksCopyOf:(BroadcomV3D71Texture *)texture
+{
+    return _unmade != nil && [_unmade indexOfObjectIdenticalTo:texture] != NSNotFound;
+}
+
+- (void)getsCopyOf:(BroadcomV3D71Texture *)texture
+{
+    BROADCOMV3D71_PACE(Copies);
+    [self makesCopyOf:texture];
+    [_unmade removeObjectIdenticalTo:texture];
+}
+
+- (void)getsAllCopies
+{
+    BROADCOMV3D71_PACE(Copies);
+    for (BroadcomV3D71Texture *texture in _unmade) {
+        [self makesCopyOf:texture];
+    }
+    _unmade = nil;
+}
+
+/// Now that it is known which draws are left out: the copies that waited for that, its own and those of the passes that it is made of. One that nobody needs stays as it is and counts as old, so
+/// whoever samples the texture next gets it anew, as the same passes do if they have to be drawn once more, each for itself
+- (void)getsCopiesThatAreSeen
+{
+    BROADCOMV3D71_PACE(Copies);
+    NSArray<BroadcomV3D71Job *> *const parts = _partsUnmade ?: @[self];
+    const BOOL *const unseen = _unseen.bytes;
+    const uint32_t *const first = _firstPuts.bytes;
+    BOOL some = NO;
+    for (NSUInteger i = 0; i < parts.count; i++) {
+        BroadcomV3D71Job *const part = parts[i];
+        NSMutableArray<BroadcomV3D71Texture *> *still = nil;
+        for (BroadcomV3D71Texture *texture in part->_unmade) {
+            if (unseen != NULL && [part samples:texture onlyIn:unseen + (first != NULL ? first[i] : 0)]) {
+                still = still ?: [NSMutableArray array];
+                [still addObject:texture];
+            } else if ([part makesCopyOf:texture]) {
+                [_remade addObject:texture];
+            }
+        }
+        part->_unmade = still;
+        some |= still != nil;
+    }
+    if (!some) {
+        return;
+    }
+    // (counted when all others are made: another draw may sample the same copy by another texture)
+    NSMutableSet<BroadcomV3D71Copy *> *counted = [NSMutableSet set];
+    uint64_t copies = 0, bytes = 0;
+    for (BroadcomV3D71Job *part in parts) {
+        for (BroadcomV3D71Texture *texture in part->_unmade) {
+            BroadcomV3D71Copy *const copy = texture.copyForSampling;
+            if (copy == nil || copy == part->_isAhead || [counted containsObject:copy]) {
+                continue;
+            }
+            [counted addObject:copy];
+            const uint64_t old = [texture oldBytesIn:[part cellsOf:copy]];
+            copies += old != 0;
+            bytes += old;
+        }
+    }
+    atomic_fetch_add_explicit(&gHidden.copies, copies, memory_order_relaxed);
+    atomic_fetch_add_explicit(&gHidden.bytes, bytes, memory_order_relaxed);
+}
+
+/// What it writes has nothing that anybody knows from here on, or has it again (BroadcomV3D71Texture.h, contentsNumber)
+- (void)marks:(BOOL)begins
+{
+    if (begins != _marked) {
+        _marked = begins;
+        for (BroadcomV3D71Texture *texture in _written) {
+            [texture writes:begins];
+        }
+        for (BroadcomV3D71Texture *texture in _imaged) {
+            [texture writes:begins];
+        }
+    }
+}
+
+/// Adds the lines that the tiles have of a picture, if that is in this memory. NO: which these are is not known
+static BOOL addLines(struct Bytes *lines, const struct BroadcomV3D71Picture *picture, BOOL turned, struct TileRows rows, BroadcomV3D71Memory *memory)
+{
+    if (![memory holds:picture->address]) {
+        return YES;
+    }
+    if (turned || picture->blockRows != 0) {
+        return NO;
+    }
+    const uint64_t end = MIN(rows.end, picture->height);
+    if (rows.first < end) {
+        lines->first = MIN(lines->first, picture->address + rows.first * picture->rowBytes);
+        lines->end = MAX(lines->end, picture->address + end * picture->rowBytes);
+    }
+    return YES;
+}
+
+/// The caches of a texture's memory, before the job and after it: the lines that the tiles of the job's lists have there, by the very pictures that they load and store. All of the memory if one of these is not simply
+/// line after line, if none of them is in it, or if the job looks somewhere else in it, too.
+- (void)syncs:(BroadcomV3D71Texture *)texture written:(BOOL)written
+{
+    BroadcomV3D71Memory *const memory = texture.memory;
+    if (!memory.programs || memory.uncached) {
+        return; // no cache has it
+    }
+    struct Bytes lines = {UINT64_MAX, 0};
+    BOOL known = _pass.layers <= 1 && _rows.first < _rows.end && !(texture.sampledInPlace && _sampled != nil && [_sampled indexOfObjectIdenticalTo:texture] != NSNotFound);
+    for (uint32_t i = 0; known && i < _pass.targets; i++) {
+        const struct Colour *c = &_pass.colours[i];
+        if (c->target != NULL) {
+            known &= !(c->loads || c->stores) || addLines(&lines, &c->picture, c->flips, _rows, memory);
+            known &= !c->resolves || addLines(&lines, &c->resolved, c->resolvedFlips, _rows, memory);
+        }
+    }
+    const struct DepthStencil *zs = &_pass.zs;
+    known &= !(zs->loadsDepth || zs->storesDepth || zs->loadsStencil || zs->storesStencil) || (addLines(&lines, &zs->depth, NO, _rows, memory) && addLines(&lines, &zs->stencil, NO, _rows, memory));
+    known &= !(zs->resolvesDepth || zs->resolvesStencil) || (addLines(&lines, &zs->resolvedDepth, NO, _rows, memory) && addLines(&lines, &zs->resolvedStencil, NO, _rows, memory));
+    known && lines.first < lines.end ? [memory syncWritten:written from:lines.first to:lines.end] : [memory syncWritten:written];
 }
 
 - (NSError *)drawPass
@@ -2272,8 +3037,15 @@ const char *BroadcomV3D71ListsFolder(void)
     if (![self seesWhatIsCovered]) {
         return failure(MTLCommandBufferErrorOutOfMemory, @"There was no room for a render pass's lists.");
     }
-    if (!_isReady) {
+    if (!_isReady && _unseen == nil) {
         [self getsPictures];
+    } else if (!_isReady) {
+        [self bringsRows];
+        _remade = [NSMutableSet set];
+        _unmade = [_sampled mutableCopy];
+    }
+    if (_unmade != nil || _partsUnmade != nil) {
+        [self getsCopiesThatAreSeen];
     }
     _isReady = NO; // (in a loop of the command buffer it runs again)
     // The copies that the job stores into: current, for what the job does not draw (nothing to do if they are), before it
@@ -2283,6 +3055,7 @@ const char *BroadcomV3D71ListsFolder(void)
         if (_only != nil || [self trackedOf:texture] != nil) {
             continue;
         }
+        BROADCOMV3D71_PACE(Copies);
         const NSUInteger afresh = _afresh != nil ? [_afresh indexOfObjectIdenticalTo:texture] : NSNotFound;
         if (afresh != NSNotFound) {
             if ([texture startsAfresh:&_afreshAt[afresh]]) {
@@ -2337,31 +3110,45 @@ const char *BroadcomV3D71ListsFolder(void)
     // caches before it, so that nothing of them comes over what the GPU writes, and forgotten once more after it. Of a texture
     // that is only sampled the GPU reads the copy, which no cache holds: there is nothing to do, over megabytes for each window. One that
     // it samples in place it reads as what is drawn over.
-    for (id kept in _kept) {
-        if ([kept isKindOfClass:[BroadcomV3D71Buffer class]]) {
-            [[(BroadcomV3D71Buffer *)kept memory] syncWritten:NO];
-        } else if ([kept isKindOfClass:[BroadcomV3D71Texture class]] && (_written == nil || [_written indexOfObjectIdenticalTo:kept] == NSNotFound)
-                   && (_sampled == nil || [_sampled indexOfObjectIdenticalTo:kept] == NSNotFound || [(BroadcomV3D71Texture *)kept sampledInPlace])) {
-            [[(BroadcomV3D71Texture *)kept memory] syncWritten:NO]; // drawn over, and not stored
+    {
+        BROADCOMV3D71_PACE(Flushes);
+        for (id kept in _kept) {
+            if ([kept isKindOfClass:[BroadcomV3D71Buffer class]]) {
+                [[(BroadcomV3D71Buffer *)kept memory] syncWritten:NO];
+            } else if ([kept isKindOfClass:[BroadcomV3D71Texture class]] && (_written == nil || [_written indexOfObjectIdenticalTo:kept] == NSNotFound)
+                       && (_sampled == nil || [_sampled indexOfObjectIdenticalTo:kept] == NSNotFound || [(BroadcomV3D71Texture *)kept sampledInPlace])) {
+                [self syncs:kept written:NO]; // drawn over, and not stored
+            }
+        }
+        for (BroadcomV3D71Texture *texture in _written) {
+            [self syncs:texture written:YES];
+        }
+        for (BroadcomV3D71Buffer *buffer in _stored) {
+            [buffer.memory syncWritten:YES];
         }
     }
-    for (BroadcomV3D71Texture *texture in _written) {
-        [texture.memory syncWritten:YES];
-    }
-    for (BroadcomV3D71Buffer *buffer in _stored) {
-        [buffer.memory syncWritten:YES];
+    if (_draw.binStart != _draw.binEnd) {
+        atomic_fetch_add_explicit(&gHalved[!_pass.halves], 1, memory_order_relaxed);
     }
     struct BroadcomV3D71DrawResult result = {0};
     const size_t told = (_device.info->works & kBroadcomV3D71SkipsTiles) != 0 ? sizeof(_draw) : kBroadcomV3D71DrawBytes;
-    for (BroadcomV3D71Texture *texture in _imaged) {
-        [texture beginWriting];
-    }
-    for (BroadcomV3D71Texture *texture in _copied) {
-        [texture beginStoring];
+    {
+        BROADCOMV3D71_PACE(Flushes);
+        for (BroadcomV3D71Texture *texture in _imaged) {
+            [texture beginWriting];
+        }
+        for (BroadcomV3D71Texture *texture in _copied) {
+            [texture beginStoring];
+        }
+        // (not before: whoever asked in this job's name what its textures hold has his answer by now)
+        [self marks:YES];
     }
     kern_return_t called = KERN_SUCCESS;
     uint32_t sorting = 0, drawing = 0; // microseconds
-    _draw.milliseconds = _brings && BroadcomV3D71Rank() == kBroadcomV3D71RankLow ? kBroadcomV3D71RankOrdinary : BroadcomV3D71Rank(); // (others may wait for the copy's lock)
+    // Who brings a copy: others may wait for its lock, so never a low rank. And 200 ms at one place of its list, where the largest takes some 6 in all: the processor can make the copy if there
+    // is no end, and a limit below the kext's kLeastLimit does not count against the program, whose other passes would have less time for it (V3DJobs::judge()).
+    enum { kMostToBring = 200 };
+    _draw.milliseconds = !_brings ? BroadcomV3D71Rank() : kMostToBring | (BroadcomV3D71Rank() == kBroadcomV3D71RankLow ? kBroadcomV3D71RankOrdinary : BroadcomV3D71Rank());
     for (uint32_t layer = 0; layer < layers && called == KERN_SUCCESS && result.failed == kBroadcomV3D71DrawDone; layer++) {
         if (layers > 1 && ![self turnToLayer:layer]) {
             called = kIOReturnBadArgument;
@@ -2370,6 +3157,7 @@ const char *BroadcomV3D71ListsFolder(void)
         const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         called = BroadcomV3D71RunOnGPU(_device, kBroadcomV3D71Draw, &_draw, told, &result);
         if (BroadcomV3D71PerfWanted()) {
+            BROADCOMV3D71_PACE(Measures);
             [self countCall:clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began result:&result];
         }
         sorting += result.binMicroseconds;
@@ -2381,28 +3169,31 @@ const char *BroadcomV3D71ListsFolder(void)
         }
     }
     _took = sorting + drawing;
-    for (BroadcomV3D71Texture *texture in _written) {
-        [texture.memory syncWritten:YES];
-    }
-    _doubted = [NSMutableArray array];
-    for (BroadcomV3D71Texture *texture in _copied) {
-        if (![texture endStoring]) {
-            [_doubted addObject:texture];
+    {
+        BROADCOMV3D71_PACE(Flushes);
+        for (BroadcomV3D71Texture *texture in _written) {
+            [self syncs:texture written:YES]; // never left out, also if nobody has locked the surface: the processor reads ahead by itself while the GPU draws
         }
-    }
-    [self takeCounts];
-    for (BroadcomV3D71Buffer *buffer in _stored) {
-        [buffer.memory syncWritten:YES];
-        [buffer contentsChanged];
-    }
-    // what the programs wrote of textures, into their own pixels
-    for (BroadcomV3D71Texture *texture in _imaged) {
-        [texture.sampledMemory syncWritten:YES];
-        [texture takeSampledBack];
+        _doubted = [NSMutableArray array];
+        for (BroadcomV3D71Texture *texture in _copied) {
+            if (![texture endStoring]) {
+                [_doubted addObject:texture];
+            }
+        }
+        [self takeCounts];
+        for (BroadcomV3D71Buffer *buffer in _stored) {
+            [buffer.memory syncWritten:YES];
+            [buffer contentsChanged];
+        }
+        // what the programs wrote of textures, into their own pixels
+        for (BroadcomV3D71Texture *texture in _imaged) {
+            [texture.sampledMemory syncWritten:YES];
+            [texture takeSampledBack];
+        }
     }
     _undrawn = called == KERN_SUCCESS && result.failed == kBroadcomV3D71DrawBinning && result.result == (uint32_t)kIOReturnNoSpace;
     if (called != KERN_SUCCESS) {
-        return failure(called == (kern_return_t)kIOReturnOffline ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorInternal,
+        return failure(called == (kern_return_t)kIOReturnOffline ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorInternal, // (the connection has ended)
                        [NSString stringWithFormat:@"The GPU's driver did not take a drawing: 0x%x.", called]);
     }
     if (result.failed == kBroadcomV3D71DrawDone) {
@@ -2429,8 +3220,10 @@ const char *BroadcomV3D71ListsFolder(void)
         return failure(MTLCommandBufferErrorOutOfMemory, @"The GPU had no more memory for the tiles' lists.");
     case (uint32_t)kIOReturnNoMemory:
         return failure(MTLCommandBufferErrorOutOfMemory, @"The GPU's driver had no page table for this program.");
-    case (uint32_t)kIOReturnOffline: // for now: the kext tries again, and the device's later jobs may run
-        return failure(MTLCommandBufferErrorDeviceRemoved, @"The GPU does not come back from a reset.");
+    // For now: the kext tries again, and the device's later jobs may run. So it is no MTLCommandBufferErrorDeviceRemoved, by which a program looks for another device or gives up. Metal's own word for what is discarded
+    // while a GPU recovers is this one
+    case (uint32_t)kIOReturnOffline:
+        return failure(MTLCommandBufferErrorInternal, @"The GPU has not come back from a reset yet: this was discarded.");
     case (uint32_t)kIOReturnTimeout:
         return failure(MTLCommandBufferErrorTimeout, [NSString stringWithFormat:@"The GPU did not finish %@: status 0x%x, queue 0x%x.", half,
                                                                                  result.coreStatus, result.queueStatus]);
@@ -3008,6 +3801,19 @@ static BOOL passOfLayer(MTLRenderPassDescriptor *descriptor, const struct Pass *
                                                                slice:stencil.resolveSlice + layer]);
 }
 
+/// What moves a texture's pixels into its copy as they are, whatever they mean. NULL: the GPU does not do that, as the processor makes other pixels of the rows (-lacksByCells), or as it is
+/// a depth, which is no colour, or larger than a pass can be
+static const struct Target *targetBringing(BroadcomV3D71Texture *texture)
+{
+    const BOOL can = texture.lacksByCells && targetFor(texture.pixelFormat) != NULL && MAX(texture.width, texture.height) <= (NSUInteger)kBroadcomV3D71MostPixels;
+    return can ? targetOfBytes(BroadcomV3D71BytesPerPixel(texture.pixelFormat)) : NULL;
+}
+
+BOOL BroadcomV3D71CanBring(BroadcomV3D71Texture *texture)
+{
+    return targetBringing(texture) != NULL;
+}
+
 BroadcomV3D71Job *BroadcomV3D71JobBringing(BroadcomV3D71Device *device, BroadcomV3D71Texture *texture, const struct BroadcomV3D71Cells *cells)
 {
     MTLRenderPassColorAttachmentDescriptor *colour = [MTLRenderPassColorAttachmentDescriptor new];
@@ -3018,9 +3824,16 @@ BroadcomV3D71Job *BroadcomV3D71JobBringing(BroadcomV3D71Device *device, Broadcom
     struct Pass pass = {.targets = 1, .layers = 1};
     NSMutableArray *kept = [NSMutableArray array], *written = [NSMutableArray array], *copied = [NSMutableArray array];
     struct Colour *const c = &pass.colours[0];
-    if (!texture.lacksByCells || colourOf(colour, c, kept, written, copied) != nil || !c->storesCopy || !BroadcomV3D71KeepsBits(c->target)) {
+    const struct Target *const target = targetBringing(texture);
+    if (target == NULL || colourOf(colour, c, kept, written, copied) != nil || !c->storesCopy) {
         return nil;
     }
+    const NSUInteger pixelBytes = BroadcomV3D71BytesPerPixel(texture.pixelFormat);
+    if (c->picture.blockRows != 0 || c->picture.address % pixelBytes != 0 || c->picture.rowBytes % pixelBytes != 0) {
+        return nil; // (lines that do not begin at a pixel's place: nobody has seen what the GPU makes of these)
+    }
+    c->target = target;
+    memset(c->clear, 0, sizeof(c->clear)); // each tile is loaded whole, and never seen as cleared
     c->stores = NO;
     pass.width = (uint32_t)c->picture.width;
     pass.height = (uint32_t)c->picture.height;
@@ -3667,6 +4480,10 @@ SHARED void changes(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *self,
         self->_lastRecord.changed |= what;
     } else {
         self->_lastWords[2].changed |= what;
+        // (a vertex program may add to a place what the fragments' texture and sampler ask for: V3DC_HANDED_STEP)
+        for (int k = 0; k < 2; k++) {
+            self->_lastWords[k].changed |= what & kBroadcomV3D71StreamTextures;
+        }
     }
     if (what == kBroadcomV3D71StreamTextures) {
         self->_heldDrawing = NULL;
@@ -3724,8 +4541,11 @@ static inline void keep(BroadcomV3D71RenderCommandEncoder *self, __unsafe_unreta
         _asked = state;
     }
     if (state != _pipeline && [(id)state isKindOfClass:[BroadcomV3D71RenderPipelineState class]]) {
-        [self takePipeline:(BroadcomV3D71RenderPipelineState *)state];
-        _apartOf = NULL;
+        BroadcomV3D71RenderPipelineState *const now = ((BroadcomV3D71RenderPipelineState *)state).atLast; // (which `state` holds, if it is another one)
+        if (now != _pipeline) {
+            [self takePipeline:now];
+            _apartOf = NULL;
+        }
         keep(self, state);
     }
 }
@@ -4922,26 +5742,12 @@ static enum Reached reaches(BroadcomV3D71RenderCommandEncoder *self, const struc
     [self setDepthClipMode:mode];
 }
 
-/// The program is told by its command buffer's error, whose other work is done; the log says each text once in a program's life, as what is
-/// left out is left out of every frame. WindowServer is not told: what it would do with an error is not known, and a screen
-/// without one of its draws is better than none.
+/// The program is told by its command buffer's error, whose other work is done, and so is the log
 - (void)leftOut:(NSString *)why DIRECT
 {
-    if (!BroadcomV3D71IsWindowServer()) {
-        [_buffer ?: _ranIn lacks:[@"a draw is left out: " stringByAppendingString:why]];
-    }
-    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-    static NSMutableSet<NSString *> *said;
-    os_unfair_lock_lock(&lock);
-    said = said ?: [NSMutableSet new];
-    const BOOL known = [said containsObject:why];
-    if (!known && said.count < 512) {
-        [said addObject:why];
-    }
-    os_unfair_lock_unlock(&lock);
-    if (!known) {
-        [_device say:[@"a draw is left out: " stringByAppendingString:why]];
-    }
+    NSString *const what = [@"a draw is left out: " stringByAppendingString:why];
+    [_buffer ?: _ranIn misses:what];
+    [_device say:what];
 }
 
 - (void)bind:(struct Bound *)table buffer:(id<MTLBuffer>)given offset:(NSUInteger)offset atIndex:(NSUInteger)index DIRECT
@@ -5472,14 +6278,15 @@ static struct KnownTexture *known(struct KnownTexture *all, id<MTLTexture> textu
     const BOOL can = [(id)texture isKindOfClass:[BroadcomV3D71Texture class]] && [(BroadcomV3D71Texture *)texture sampledKind:&sampled]; // (not by its copy, for which there may be no memory yet)
     // (0, 2 and 4: V3D's R8, RG8 and RGBA8; sRGB is said beside them)
     *k = (struct KnownTexture){.texture = can ? this : NULL, .wide = can && sampled.wide, .unmixed = can && sampled.wide && !sampled.filters,
-                               .other = can && sampled.type != 0 && sampled.type != 2 && sampled.type != 4};
+                               .other = can && sampled.type != 0 && sampled.type != 2 && sampled.type != 4,
+                               .halves = can && BroadcomV3D71IsSmallFloat(sampled.type) && !sampled.cube, .mixed = can && sampled.filters && !sampled.cube};
     return k;
 }
 
 /// The units whose textures, as bound now, give back 32 bits a channel. Adds to `others`, unless NULL,
-/// those whose textures' channels are not 8 bits from 0 to 1, and to `unmixed` the textures of which the texture unit mixes no pixels
+/// those whose textures' channels are not 8 bits from 0 to 1, to `unmixed` the textures of which the texture unit mixes no pixels, and to `halves` those of small floats
 static uint32_t wideUnits(struct KnownTexture *all, const struct v3dc_textures *named, const struct BroadcomV3D71Textures *textures, uint32_t *others,
-                          uint32_t *unmixed)
+                          uint32_t *unmixed, uint32_t *halves)
 {
     uint32_t wide = 0;
     for (uint32_t units = named->textures; units != 0; units &= units - 1) {
@@ -5489,6 +6296,7 @@ static uint32_t wideUnits(struct KnownTexture *all, const struct v3dc_textures *
             const struct KnownTexture *k = known(all, textures->textures[index]);
             wide |= (uint32_t)k->wide << unit;
             *unmixed |= (uint32_t)k->unmixed << index;
+            *halves |= (uint32_t)k->halves << index;
             if (others != NULL) {
                 *others |= (uint32_t)k->other << unit;
             }
@@ -5737,6 +6545,16 @@ SHARED uint32_t uniformsAgain(__unsafe_unretained BroadcomV3D71RenderCommandEnco
                 : uniform.kind == V3DC_TEXTURE_DEPTH ? (uint32_t)texture.depth : uniform.kind == V3DC_TEXTURE_LEVELS ? (uint32_t)texture.mipmapLevelCount
                 : uniform.kind == V3DC_TEXTURE_SAMPLES ? (uint32_t)texture.sampleCount
                 : (uint32_t)(texture.textureType == MTLTextureTypeCube ? 6 : texture.arrayLength);
+            break;
+        }
+        case V3DC_TEXTURE_STEP: {
+            id<MTLTexture> texture = uniform.buffer < 32 ? textures->textures[uniform.buffer] : nil;
+            word = bitsOf(BroadcomV3D71StepOf(texture, uniform.value));
+            break;
+        }
+        case V3DC_HANDED_STEP: { // of the fragment function's, whichever stage this stream is for
+            id<MTLTexture> texture = uniform.buffer < 32 && _placed != NULL && _fragmentNamed != NULL ? _fragmentNamed->textures[uniform.buffer] : nil;
+            word = texture == nil ? 0 : bitsOf(BroadcomV3D71HandedStepOf(&_placed->fragment_textures, _fragmentNamed, uniform.buffer, uniform.value, known(_knownTextures, texture)->mixed));
             break;
         }
         case V3DC_PARAMETER:
@@ -6210,10 +7028,12 @@ SHARED uint32_t kindsBeside(const struct BroadcomV3D71Drawing *drawing, uint32_t
     if (drawing != NULL && drawing->programs != NULL) {
         _vertexNamed = [self namedBy:&drawing->programs->vertex_textures table:&_vertexTextures buffers:_vertexBuffers found:&_vertexFound];
         _fragmentNamed = [self namedBy:&drawing->programs->fragment_textures table:&_fragmentTextures buffers:_fragmentBuffers found:&_fragmentFound];
-        uint32_t others = 0, unmixed[2] = {0};
-        const uint64_t wide = (uint64_t)wideUnits(_knownTextures, &drawing->programs->vertex_textures, _vertexNamed, NULL, &unmixed[0]) << 32
-            | wideUnits(_knownTextures, &drawing->programs->fragment_textures, _fragmentNamed, &others, &unmixed[1]);
-        // and of 32-bit floats the program mixes the pixels itself, where a sampler wants them mixed; of all where one is of a kind that the GPU has not
+        uint32_t others = 0, unmixed[2] = {0}, halves[2] = {0};
+        const uint64_t wide = (uint64_t)wideUnits(_knownTextures, &drawing->programs->vertex_textures, _vertexNamed, NULL, &unmixed[0], &halves[0]) << 32
+            | wideUnits(_knownTextures, &drawing->programs->fragment_textures, _fragmentNamed, &others, &unmixed[1], &halves[1]);
+        halves[1] &= ~drawing->programs->carried; // (the vertices have done it)
+        // and of 32-bit floats the program mixes the pixels itself, where a sampler wants them mixed; of all where one is of a kind that the GPU has not. And of 16-bit floats it puts the place
+        // where the texture unit would cut it
         struct v3dc_mixing both[2];
         const struct v3dc_mixing *mixing = NULL;
         // Of a buffer that is not set a program reads zeros from memory, and there are so many of those: one that may go beyond them has no such buffer
@@ -6224,10 +7044,10 @@ SHARED uint32_t kindsBeside(const struct BroadcomV3D71Drawing *drawing, uint32_t
             BroadcomV3D71TellsOfKept(_device, @(drawing->programs->vertex_name), missing[0]);
         if (missing[1] != 0)
             BroadcomV3D71TellsOfKept(_device, @(drawing->programs->fragment_name), missing[1]);
-        if ((unset[0] | unset[1] | unmixed[0] | unmixed[1]) != 0 || BroadcomV3D71MixesOtherwise(&drawing->programs->fragment_textures, _fragmentNamed)
+        if ((unset[0] | unset[1] | unmixed[0] | unmixed[1] | halves[0] | halves[1]) != 0 || BroadcomV3D71MixesOtherwise(&drawing->programs->fragment_textures, _fragmentNamed)
             || BroadcomV3D71MixesOtherwise(&drawing->programs->vertex_textures, _vertexNamed)) {
-            BroadcomV3D71MixingOf(&drawing->programs->vertex_textures, _vertexNamed, unmixed[0], &both[0]);
-            BroadcomV3D71MixingOf(&drawing->programs->fragment_textures, _fragmentNamed, unmixed[1], &both[1]);
+            BroadcomV3D71MixingOf(&drawing->programs->vertex_textures, _vertexNamed, unmixed[0], halves[0], &both[0]);
+            BroadcomV3D71MixingOf(&drawing->programs->fragment_textures, _fragmentNamed, unmixed[1], halves[1], &both[1]);
             both[0].unset = unset[0];
             both[1].unset = unset[1];
             mixing = (both[0].textures | both[1].textures | unset[0] | unset[1]) != 0 ? both : NULL;
@@ -7040,8 +7860,8 @@ SHARED uint32_t recordAgain(__unsafe_unretained BroadcomV3D71RenderCommandEncode
     const struct v3dc_pipeline *programs = drawing != NULL ? drawing->programs : NULL;
     if (programs == NULL && drawing != NULL && drawing->noMemory) {
         // not for good, and the next draw asks for memory again: the rest is drawn, and the program is told that something is missing
-        [_buffer ?: _ranIn lacks:[NSString stringWithFormat:@"a draw is left out: there was no memory for the programs of %@ and %@",
-                                                            _pipeline.descriptor.vertexFunction.name, _pipeline.descriptor.fragmentFunction.name]];
+        [_buffer ?: _ranIn misses:[NSString stringWithFormat:@"a draw is left out: there was no memory for the programs of %@ and %@",
+                                                             _pipeline.descriptor.vertexFunction.name, _pipeline.descriptor.fragmentFunction.name]];
         return;
     }
     [self leftOut:programs == NULL ? [NSString stringWithFormat:@"its pipeline of %@ and %@ has no programs", _pipeline.descriptor.vertexFunction.name ?: @"nothing",
@@ -7625,14 +8445,16 @@ SHARED const struct BroadcomV3D71Drawing *knownOf(__unsafe_unretained BroadcomV3
                                                   BOOL *mayChange)
 {
     const uint32_t buffers = drawing->known.buffers;
-    if (buffers == 0 || self->_isPart || self->_part != kWhole || self->_unshared != nil || self->_storesFollowed || self->_drawsPut >= kMostReaches) {
-        return drawing;
-    }
-    struct BroadcomV3D71Piece pieces[31];
-    piecesOf(buffers, self->_fragmentBuffers, self->_stored, pieces);
     const struct Window window = windowOf(&self->_pass, &self->_viewport, &self->_scissor);
     const double wide = window.right - window.left, high = window.bottom - window.top;
-    BroadcomV3D71KnownNumbers *numbers = wide > 0 && high > 0 ? [drawing->known numbersOf:pieces pixels:(uint64_t)(wide * high)] : nil;
+    const uint64_t pixels = wide > 0 && high > 0 ? (uint64_t)(wide * high) : 0;
+    BroadcomV3D71KnownNumbers *numbers = nil;
+    if (buffers != 0 && pixels != 0 && !self->_isPart && self->_part == kWhole && self->_unshared == nil && !self->_storesFollowed && self->_drawsPut < kMostReaches) {
+        struct BroadcomV3D71Piece pieces[31];
+        piecesOf(buffers, self->_fragmentBuffers, self->_stored, pieces);
+        numbers = [drawing->known numbersOf:pieces pixels:pixels picture:self->_buffer.number];
+    }
+    [drawing->known drew:pixels known:numbers != nil];
     if (numbers == nil) {
         return drawing;
     }
@@ -7845,6 +8667,8 @@ static void putVertices(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *s
 {
     const uint32_t mode = primitiveOf(type);
     self->_drawsPut += !self->_noPixels;
+    self->_verticesAt = baseVertex != 0 || baseInstance != 0 ? l->bytes + l->used : NULL;
+    self->_primitivesAt = NULL;
     if (baseVertex != 0 || baseInstance != 0) {
         put_command(l, BASE_VERTEX_BASE_INSTANCE, .base_vertex = (uint32_t)baseVertex, .base_instance = (uint32_t)baseInstance);
     }
@@ -7871,6 +8695,7 @@ static void putVertices(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *s
         const BOOL restarts = joins(type);
         const uint32_t kind = indexType == MTLIndexTypeUInt16 ? INDEX_TYPE_16_BIT : INDEX_TYPE_32_BIT;
         putIndices(self, l, (uint32_t)indices.gpuAddress, (uint32_t)indices.length);
+        self->_primitivesAt = l->bytes + l->used;
         if (instances > 1) {
             put_command(l, INDEXED_INSTANCED_PRIM_LIST, .mode = mode, .index_type = kind, .instance_length = (uint32_t)count,
                 .number_of_instances = (uint32_t)instances, .index_offset = (uint32_t)indexOffset, .enable_primitive_restarts = restarts);
@@ -7879,11 +8704,22 @@ static void putVertices(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *s
                 .enable_primitive_restarts = restarts);
         }
     } else if (instances > 1) {
+        self->_primitivesAt = l->bytes + l->used;
         put_command(l, VERTEX_ARRAY_INSTANCED_PRIMS, .mode = mode, .index_of_first_vertex = (uint32_t)first, .number_of_instances = (uint32_t)instances,
             .instance_length = (uint32_t)count);
     } else {
+        self->_primitivesAt = l->bytes + l->used;
         put_command(l, VERTEX_ARRAY_PRIMS, .mode = mode, .length = (uint32_t)count, .index_of_first_vertex = (uint32_t)first);
     }
+}
+
+/// The same for an encoder: one answer from its first draw to its last
+static int hidesIn(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *self)
+{
+    if (self->_hidesHow == 0) {
+        self->_hidesHow = 1 + hides();
+    }
+    return self->_hidesHow - 1;
 }
 
 /// The colour attachments, a bit for each, that a draw writes every sample of its pixels into, whatever is there: BroadcomV3D71Reach.covers
@@ -7893,7 +8729,7 @@ static uint8_t coversOf(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *s
     const BOOL tested = (self->_depthAttached && ((tests != NULL && tests->depthFunction != V3D_COMPARE_FUNC_ALWAYS) || self->_depthLeast > 0.0f || self->_depthGreatest < 1.0f))
         || (self->_stencilAttached && tests != NULL && tests->stencils);
     // (of a draw that culls it is not worked out which triangles are left: it covers nothing)
-    if (tested || self->_readsTile || drawing->pixels != 0 || drawing->alphaToCoverage || drawing->samples == 2 || (drawing->samples == 4 && (drawing->sampleMask & 15) != 15)
+    if (tested || drawing->pixels != 0 || drawing->alphaToCoverage || drawing->samples == 2 || (drawing->samples == 4 && (drawing->sampleMask & 15) != 15)
         || self->_cull != MTLCullModeNone || self->_fill != MTLTriangleFillModeFill || self->_noPixels || self->_depthBias != 0 || self->_depthSlope != 0) {
         return 0; // (moved depths: whether the GPU draws what they take beyond the nearest or the farthest one is not known)
     }
@@ -7933,7 +8769,9 @@ static struct BroadcomV3D71Reach reachOf(__unsafe_unretained BroadcomV3D71Render
         reach.vertexOwn = own[1];
         reach.strip = type == MTLPrimitiveTypeTriangleStrip;
         reach.samples4 = self->_pass.samples4;
+        reach.lines = self->_fill != MTLTriangleFillModeFill;
         reach.covers = coversOf(self, drawing);
+        reach.afterReader = self->_readsTile;
         reach.port[0] = (float)self->_viewport.originX;
         reach.port[1] = (float)self->_viewport.originY;
         reach.port[2] = (float)self->_viewport.width;
@@ -7971,6 +8809,7 @@ static void tellsDraw(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *sel
     }
     told->known = YES;
     told->instructions = programs->fragment.instructions - programs->fragment.table_words;
+    told->general = drawing->general;
     told->lookups = BroadcomV3D71Lookups(programs->fragment.code, told->instructions);
     told->readsTile = (drawing->pixels & kBroadcomV3D71ReadsTile) != 0;
     told->drops = (drawing->pixels & kBroadcomV3D71DropsSamples) != 0;
@@ -7990,6 +8829,87 @@ static void tellsDraw(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *sel
     told->textures = textures;
     told->places = places;
     told->looking = looking;
+    if (MAX(told->instructions, told->general) < kLongProgram) {
+        return;
+    }
+    // What such a program goes by: the glass's bending, its colours, its blur. (A person changes them in System Settings)
+    NSMutableArray<NSData *> *numbers = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *of = [NSMutableArray array];
+    for (uint32_t read = programs->fragment_buffers & ~V3DC_ELSEWHERE; read != 0; read &= read - 1) {
+        const uint32_t i = (uint32_t)__builtin_ctz(read);
+        const struct Bound *bound = &self->_fragmentBuffers[i];
+        if (bound->bound && !bound->hidden && bound->bytes != NULL && bound->length != 0) {
+            [numbers addObject:[NSData dataWithBytes:bound->bytes length:MIN(bound->length, (uint32_t)kMostNumbers)]];
+            [of addObject:@(i)];
+        }
+    }
+    told->numbers = numbers;
+    told->numbersOf = of;
+}
+
+/// Whether a draw does nothing but give its pixels a colour, the pass's first: nobody misses it where a later one covers them (BroadcomV3D71Hidden.h). In doubt it does more
+static BOOL onlyColours(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *self, const struct BroadcomV3D71Drawing *drawing, uint32_t record, BOOL indirect)
+{
+    const struct Pass *const pass = &self->_pass;
+    // (`_apartOf`: its functions write no memory. A job whose others do is not asked: -seesWhatIsCovered)
+    if (record == 0 || drawing == NULL || indirect || self->_primitivesAt == NULL || self->_apartOf == NULL || drawing->programs != self->_apartOf || self->_part != kWhole || self->_unshared != nil || self->_viewCount != 1
+        || self->_viewportCount != 1 || self->_visibilityAddress != 0 || pass->samples4 || pass->samples2 || pass->dataBytes != 0 || pass->layers > 1) {
+        return NO;
+    }
+    const struct BroadcomV3D71DepthStencil *tests = self->_depthStencil.tests;
+    if ((self->_depthAttached || self->_stencilAttached) && tests != NULL && (tests->depthFunction != V3D_COMPARE_FUNC_ALWAYS || tests->depthWrites || tests->stencils)) {
+        return NO;
+    }
+    for (uint32_t i = 0; i < pass->targets; i++) {
+        const struct Colour *c = &pass->colours[i];
+        if (c->target == NULL) {
+            if (i == 0) {
+                return NO;
+            }
+            continue;
+        }
+        if (c->isAlpha || c->isData || BroadcomV3D71HasPlanes(c->target->format) || (i != 0 && (drawing->programs->render_targets >> i & 1) != 0 && drawing->targets[i].unwritten != 0xf)) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+/// Which textures the programs of a draw sample, as placeUniforms() finds them: for BroadcomV3D71Job.putSamples. `put`: its place among _puts, or -1: it has none
+static void notesSamples(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *self, const struct BroadcomV3D71Drawing *drawing, int put)
+{
+    const struct v3dc_pipeline *const programs = drawing != NULL ? drawing->programs : NULL;
+    if (programs == NULL || self->_samplesLack) {
+        self->_samplesLack = YES;
+        return;
+    }
+    const struct v3dc_program *const all[3] = {&programs->bin, &programs->vertex, &programs->fragment};
+    const NSUInteger before = self->_putSamples.length / sizeof(struct PutSample);
+    for (int k = 0; k < 3; k++) {
+        const struct BroadcomV3D71Stream *const stream = &drawing->streams[k];
+        const struct BroadcomV3D71Textures *const named = k < 2 ? self->_vertexNamed : self->_fragmentNamed;
+        for (uint32_t i = 0; i < stream->textureCount; i++) {
+            const uint32_t number = all[k]->uniforms[stream->textures[i]].buffer;
+            __unsafe_unretained BroadcomV3D71Texture *const texture = number < 32 ? (BroadcomV3D71Texture *)named->textures[number] : nil;
+            if (texture == nil) {
+                continue;
+            }
+            if (put < 0) {
+                self->_samplesLack = YES;
+                return;
+            }
+            const struct PutSample *const noted = self->_putSamples.bytes;
+            BOOL has = NO;
+            for (NSUInteger n = before; n < self->_putSamples.length / sizeof(*noted) && !has; n++) {
+                has = noted[n].texture == texture;
+            }
+            if (!has) {
+                const struct PutSample one = {(uint32_t)put, texture};
+                self->_putSamples = self->_putSamples ?: [NSMutableData new];
+                [self->_putSamples appendBytes:&one length:sizeof(one)];
+            }
+        }
+    }
 }
 
 /// Notes a draw for BroadcomV3D71Job.reaches, now that its commands are in the list. `record` 0: its programs may be others when the job runs
@@ -8019,6 +8939,26 @@ static void notesReach(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *se
     if (self->_told != nil) {
         tellsDraw(self, drawing, record, looking, type, first, count, instances, indices, indexType, indexOffset, baseVertex, baseInstance, indirect);
     }
+    // Of what is not noted here: whether it goes by what the draws before it drew, or by their programs
+    struct Put *const before = self->_putCount != 0 ? &self->_puts[self->_putCount - 1] : NULL;
+    const BOOL reads = record == 0 || drawing == NULL || (drawing->pixels & kBroadcomV3D71ReadsTile) != 0;
+    if (hidesIn(self) == 0) {
+        // (nobody asks)
+    } else if (self->_noPixels) {
+        if (before != NULL) {
+            before->needed |= self->_namesAt == NULL;
+        }
+        notesSamples(self, drawing, -1); // (its vertices are still sorted)
+    } else {
+        if (before != NULL) {
+            before->unknown |= self->_drawsPut != self->_drawsKnown + 1;
+        }
+        self->_drawsKnown = self->_drawsPut;
+        if (before != NULL && (self->_drawsPut > kMostReaches || self->_reaches.length >= kMostReaches * sizeof(struct BroadcomV3D71Reach))) {
+            before->unknown |= reads;
+            before->needed |= self->_namesAt == NULL;
+        }
+    }
     // First what costs nothing, for passes of a thousand draws. (With more draws in the list than are noted nothing is known of all of them: reachesAll is NO)
     if (self->_drawsPut > kMostReaches || self->_isPart || self->_pass.layers > 1 || self->_noPixels) {
         return;
@@ -8038,9 +8978,24 @@ static void notesReach(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *se
         reach.record = 0;
         reach.covers = 0;
     }
-    self->_readsTile |= record == 0 || drawing == NULL || (drawing->pixels & kBroadcomV3D71ReadsTile) != 0;
+    self->_readsTile |= reads;
     self->_reaches = self->_reaches ?: [NSMutableData data];
     [self->_reaches appendBytes:&reach length:sizeof(reach)];
+    if (hidesIn(self) == 0) {
+        return;
+    }
+    self->_putsLack |= self->_putCount == 0 && self->_drawsPut != 1;
+    notesSamples(self, drawing, (int)self->_putCount);
+    struct Put *const put = &self->_puts[self->_putCount++]; // (as many as in _reaches)
+    *put = (struct Put){.vertices = self->_verticesAt, .primitives = self->_primitivesAt, .names = self->_namesAt, .spares = onlyColours(self, drawing, record, indirect), .reads = reads};
+    if (put->spares) {
+        const uint32_t instructions = drawing->programs->fragment.instructions - drawing->programs->fragment.table_words;
+        put->after = self->_bin.address + self->_bin.used;
+        put->bytes = (uint8_t)(self->_bin.bytes + self->_bin.used - put->primitives);
+        put->instructions = (uint16_t)MIN(instructions, (uint32_t)UINT16_MAX);
+        put->whole = drawing->asksItsGroup || drawing->programs->uses_primitive_id;
+        put->plain = (drawing->programs->fragment_textures.textures | drawing->programs->fragment_textures.table_count) == 0;
+    }
 }
 
 /// The draw for one viewport. NO: it is not to be made for the others
@@ -8078,6 +9033,7 @@ static void notesReach(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *se
         _pass.draws++;
         struct List *l = &_bin;
         const uint32_t from = l->used;
+        _namesAt = NULL;
         BroadcomV3D71BeginPacking();
         putVertices(self, l, type, first, count, instances, indices, indexType, indexOffset, baseVertex, baseInstance, nil, 0);
         _lost |= _bin.full;
@@ -8167,6 +9123,7 @@ static void notesReach(__unsafe_unretained BroadcomV3D71RenderCommandEncoder *se
     if (mayChange) {
         _toldRecord = _toldIndexBytes = 0;
     }
+    _namesAt = record != 0 && record == _toldRecord ? NULL : names;
     if (record != 0 && record == _toldRecord) {
         // the same programs, uniforms and attributes
     } else if (record != 0) {
@@ -8549,6 +9506,8 @@ static NSString *whyUndivided(enum BroadcomV3D71Division how)
     }
     [patch->places appendBytes:&patchPlace length:sizeof(patchPlace)];
     self->_drawsPut += !_noPixels;
+    _verticesAt = _primitivesAt = NULL;
+    _namesAt = names;
     notesReach(self, NULL, 0, nil, NO, type, 0, 0, 1, nil, MTLIndexTypeUInt16, 0, 0, 0, YES);
     return programs == NULL || programs->writes_viewport;
 }
@@ -9228,7 +10187,18 @@ static BOOL addSpan(BroadcomV3D71RenderCommandEncoder *self, struct Spans *all, 
         job.reaches = _reaches;
         job.reachesAll = _reaches.length == _drawsPut * sizeof(struct BroadcomV3D71Reach);
         job.clips = _clipCount <= kMostReaches ? [NSData dataWithBytes:_clips length:_clipCount * sizeof(_clips[0])] : nil;
+        if (_putCount != 0 && !_putsLack) {
+            _puts[_putCount - 1].unknown |= _drawsPut != _drawsKnown;
+            _puts[_putCount - 1].ends = YES;
+            job.puts = [NSData dataWithBytes:_puts length:_putCount * sizeof(_puts[0])];
+            job.putSamples = _putCount == _drawsPut && !_samplesLack ? _putSamples : nil;
+        }
     }
+    _putCount = 0;
+    _putSamples = nil;
+    _samplesLack = NO;
+    _putsLack = NO;
+    _drawsKnown = 0;
     _reaches = nil;
     job.looking = _looking;
     job.looksAll = _lists == nil && _lookedAt != 0 && _lookedAt == _drawsPut;
@@ -9355,6 +10325,7 @@ static BOOL addSpan(BroadcomV3D71RenderCommandEncoder *self, struct Spans *all, 
 
 - (void)endEncoding
 {
+    BROADCOMV3D71_OWN_CALL;
     if (!_ended && !_isPart) {
         _ended = YES;
         [self dropsIdleColours];

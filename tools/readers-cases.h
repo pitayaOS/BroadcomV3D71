@@ -428,6 +428,62 @@ static void runCases(World *first, FILE *out, int asked, char **names)
             }
         });
     });
+    // A pass whose draws end within a group of the GPU's tiles: its frame ends with the last tile that they reach, and so does what it stores into the copy for sampling. Three colours of 4, 8 and 8 bytes make
+    // tiles of 32 x 32, two of which are a group in 1024 x 1024 pixels; of tiles of 64 x 64 two are one in 2400 x 512. What the processor wrote beside the draws, the copy lacks
+    for (int wide = 0; wide < 2; wide++) {
+        with(wide ? @"framewide" : @"frame", ^(World *w, int round) {
+            const NSUInteger across = wide ? 2400 : 1024, down = wide ? 512 : 1024, ends = wide ? 2200 : 470, beside = wide ? 2240 : 448;
+            NSString *const key = wide ? @"frame one" : @"frame three", *const picture = [key stringByAppendingString:@" picture"];
+            NSMutableArray<id<MTLTexture>> *colours = w->made[picture];
+            if (colours == nil) {
+                colours = w->made[picture] = [NSMutableArray array];
+                [colours addObject:[w texture:MTLPixelFormatBGRA8Unorm width:across height:down usage:0 at:NSNotFound mode:MTLStorageModeShared with:nil]];
+                for (int k = 1; k < (wide ? 1 : 3); k++) {
+                    [colours addObject:[w texture:MTLPixelFormatRGBA16Float width:across height:down usage:0 at:NSNotFound mode:MTLStorageModeMemoryless
+                                             with:^(MTLTextureDescriptor *t) { t.usage = MTLTextureUsageRenderTarget; }]];
+                }
+                NSMutableData *all = [NSMutableData dataWithLength:across * down * 4];
+                memset(all.mutableBytes, 0x33, all.length);
+                [colours[0] replaceRegion:MTLRegionMake2D(0, 0, across, down) mipmapLevel:0 withBytes:all.bytes bytesPerRow:across * 4];
+                MTLRenderPipelineDescriptor *p = [MTLRenderPipelineDescriptor new];
+                p.vertexFunction = [gLibrary newFunctionWithName:@"corners"];
+                p.fragmentFunction = [gLibrary newFunctionWithName:wide ? @"plain" : @"three"];
+                for (NSUInteger k = 0; k < colours.count; k++) {
+                    p.colorAttachments[k].pixelFormat = colours[k].pixelFormat;
+                }
+                w->made[key] = [gDevice newRenderPipelineStateWithDescriptor:p error:NULL];
+            }
+            id<MTLTexture> const before = w->all[kSmall];
+            w->all[kSmall] = colours[0];
+            id<MTLCommandBuffer> b = [w->queue commandBuffer];
+            if (round == 0) { // (so that there is a copy)
+                take(w, b, kSmall, kWhole, kAll);
+                now(b);
+                b = [w->queue commandBuffer];
+            }
+            NSMutableData *strip = [NSMutableData dataWithLength:64 * down * 4];
+            memset(strip.mutableBytes, 0x80 + 7 * round, strip.length);
+            [colours[0] replaceRegion:MTLRegionMake2D(beside, 0, 64, down) mipmapLevel:0 withBytes:strip.bytes bytesPerRow:64 * 4];
+            MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
+            for (NSUInteger k = 0; k < colours.count; k++) {
+                p.colorAttachments[k].texture = colours[k];
+                p.colorAttachments[k].loadAction = k == 0 ? MTLLoadActionLoad : MTLLoadActionDontCare;
+                p.colorAttachments[k].storeAction = k == 0 ? MTLStoreActionStore : MTLStoreActionDontCare;
+            }
+            id<MTLRenderCommandEncoder> e = [b renderCommandEncoderWithDescriptor:p];
+            struct Corner q[6];
+            two(q, (struct Part){0, 0, (float)ends / (float)across, 1}, kAll);
+            const struct Said said = coloured(0.15f * (float)round);
+            [e setVertexBytes:q length:sizeof(q) atIndex:0];
+            [e setVertexBytes:&said length:sizeof(said) atIndex:1];
+            [e setRenderPipelineState:w->made[key]];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+            [e endEncoding];
+            take(w, b, kSmall, kWhole, kAll);
+            now(b);
+            w->all[kSmall] = before;
+        });
+    }
     readsOf(nil);
     fclose(out);
 }

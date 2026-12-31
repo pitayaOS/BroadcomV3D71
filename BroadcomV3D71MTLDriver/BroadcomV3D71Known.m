@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #import "BroadcomV3D71Known.h"
+#import "BroadcomV3D71Again.h"
 #import "BroadcomV3D71Texture.h"
 #import "BroadcomV3D71Compiler.h"
 #import "BroadcomV3D71Device.h"
@@ -22,7 +23,8 @@ enum {
     kOften = 4,           // so many dispatches,
     kMuch = 50000,        // and so many microseconds of the GPU's, before a second program is made. Again after it had to go: four times as much each time
     kMuchMore = 32,       // and as many more for each of its instructions: a long program takes long to compile
-    kTooMany = 256,       // sets that went for others without one of them having come to that: the arguments change all the time, and nobody looks any more
+    kTooMany = 256,       // sets that went for others without one of them having come to that: the arguments change all the time, and nobody looks for
+    kRest = 10,           // seconds
     kTried = 20000,       // microseconds that a second program ran, when it is compared with the general one
 };
 
@@ -65,11 +67,14 @@ static dispatch_queue_t makers(void)
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         queue = dispatch_queue_create("BroadcomV3D71 known arguments", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
-        // a process that ends takes the compiler's own things away: not while it works
+        // A process that ends takes the compiler's own things away: not while it works, but for 5 s at most. What is waited for is a block behind that work in its queue: so macOS gives the queue the rank of
+        // whoever waits (tools/lends.sh). Asked again and again whether it is done, a thread of this queue's rank got a sixteenth of a processor when all were busy
         atexit_b(^{
             atomic_store(&ends, YES);
-            for (int k = 0; k < 5000 && atomic_load(&making) > 0; k++) {
-                usleep(1000);
+            if (atomic_load(&making) > 0) {
+                const dispatch_block_t last = dispatch_block_create(0, ^{});
+                dispatch_async(queue, last);
+                dispatch_block_wait(last, dispatch_time(DISPATCH_TIME_NOW, 5 * (int64_t)NSEC_PER_SEC));
             }
         });
     });
@@ -90,7 +95,7 @@ void BroadcomV3D71MakesBeside(dispatch_block_t work)
 }
 
 @interface BroadcomV3D71KnownSets ()
-- (BroadcomV3D71KernelProgram *)programFor:(BroadcomV3D71KnownArguments *)set __attribute__((objc_direct));
+- (BroadcomV3D71KernelProgram *)programFor:(BroadcomV3D71KnownArguments *)set never:(BOOL *)never __attribute__((objc_direct));
 @end
 
 @implementation BroadcomV3D71KnownArguments {
@@ -104,12 +109,13 @@ void BroadcomV3D71MakesBeside(dispatch_block_t work)
     int _state;
     BroadcomV3D71KernelProgram *_program;   // the second one, in the state kMade
     uint64_t _usedAt;                       // of the process's dispatches with a second program, which one was the last with this
-    uint32_t _times, _gone;                 // dispatches; how often its program had to make room for others
+    uint32_t _times, _gone;                 // dispatches; how often its program had to go, for others or as it seemed slower, without having paid for itself
     uint64_t _took[2], _threads[2];         // by the general program, by the second one
     BOOL _tried;
     uint32_t _instructions;                 // of the general program
     uint32_t _most[3];                      // the most threadgroups that a dispatch had so far, which the second program counts on
     BOOL _anyGroups;                        // it does not, after a dispatch had more than that
+    struct BroadcomV3D71Again _again;       // there was no memory for the second program
 }
 
 - (BOOL)isOf:(const struct BroadcomV3D71Piece *)pieces count:(uint32_t)count __attribute__((objc_direct))
@@ -136,6 +142,28 @@ void BroadcomV3D71MakesBeside(dispatch_block_t work)
     memset(_threads, 0, sizeof(_threads));
     _tried = NO;
     return program;
+}
+
+/// What a second program costs, in microseconds
+- (uint64_t)cost __attribute__((objc_direct))
+{
+    return kMuch + _instructions * (uint64_t)kMuchMore;
+}
+
+/// Microseconds of the GPU's before a second program is made
+- (uint64_t)worth __attribute__((objc_direct))
+{
+    return [self cost] << 2 * MIN(_gone, 10u);
+}
+
+/// (with the lock held) Its program goes: becomes:. The next one is waited for four times as long, unless this one has paid for itself: then as at first. It has if the general one would have taken so much longer for
+/// the same threads, and not if it was only run for long: one that is slower, or hardly faster, would be made again and again
+- (BroadcomV3D71KernelProgram *)goes __attribute__((objc_direct))
+{
+    const double saved = (double)_took[0] / _threads[0] * _threads[1] - _took[1];
+    BroadcomV3D71KernelProgram *had = [self becomes:kWatched];
+    _gone = saved >= [self cost] ? 0 : _gone + 1;
+    return had;
 }
 
 static uint64_t bytesOf(BroadcomV3D71KernelProgram *program)
@@ -166,8 +194,7 @@ static void enter(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
             return; // there is room, or none but this one
         }
         os_unfair_lock_lock(&oldest->_lock);
-        BroadcomV3D71KernelProgram *had = oldest->_state == kMade ? [oldest becomes:kWatched] : nil;
-        oldest->_gone += had != nil;
+        BroadcomV3D71KernelProgram *had = oldest->_state == kMade ? [oldest goes] : nil;
         os_unfair_lock_unlock(&oldest->_lock);
         if (had != nil) { // (else another thread has just taken it, and its bytes off)
             os_unfair_lock_lock(&allLock);
@@ -189,15 +216,22 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
 /// Its second program is made, in this thread
 - (void)make __attribute__((objc_direct))
 {
-    BroadcomV3D71KernelProgram *program = [_sets programFor:self];
+    BOOL never = NO;
+    const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    BroadcomV3D71KernelProgram *program = [_sets programFor:self never:&never];
     if (program == nil) {
         os_unfair_lock_lock(&_lock);
         _state = kUseless;
+        if (!never) {
+            [self becomes:kWatched];
+            BroadcomV3D71FailedForNow(&_again, kBroadcomV3D71FailedSeconds, began);
+        }
         os_unfair_lock_unlock(&_lock);
         return;
     }
     atomic_fetch_add(&made, 1);
     os_unfair_lock_lock(&_lock);
+    BroadcomV3D71IsThere(&_again, kBroadcomV3D71FailedSeconds);
     _usedAt = atomic_load(&used); // (before it is among the others, of which the oldest goes)
     _program = program;
     _state = kMade;
@@ -215,14 +249,14 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
     os_unfair_lock_lock(&_lock);
     _took[second] += microseconds;
     _threads[second] += threads;
-    if (!second && _state == kWatched && _times >= kOften && _took[0] >= (kMuch + _instructions * (uint64_t)kMuchMore) << 2 * MIN(_gone, 10u)) {
+    if (!second && _state == kWatched && _times >= kOften && _took[0] >= [self worth] && BroadcomV3D71TriesNow(&_again)) {
         _state = kCompiling;
         makes = YES;
     } else if (second && _state == kMade && !_tried && _took[1] >= kTried) {
-        // By the clock: a program with fewer instructions may still be the slower one, with half as many threads at once
+        // By the clock: a program with fewer instructions may still be the slower one, with half as many threads at once. Or others were at the memory just then: so it may come again
         _tried = YES;
         if ((double)_took[1] * _threads[0] > (double)_took[0] * _threads[1] * 1.02) {
-            slower = [self becomes:kUseless];
+            slower = [self goes];
         }
     }
     os_unfair_lock_unlock(&_lock);
@@ -247,7 +281,8 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
     os_unfair_lock _lock;                                // of what follows
     NSMutableArray<BroadcomV3D71KnownArguments *> *_all;
     uint32_t _went;                                      // for others, and none had a program
-    _Atomic BOOL _nobodyLooks;
+    uint64_t _newFrom;                                   // after too many of these: no new ones before that time,
+    _Atomic uint64_t _looksFrom;                         // and if none has a program nobody looks. 0: all do
 }
 
 - (instancetype)initWithDevice:(BroadcomV3D71Device *)device function:(id<MTLFunction>)function options:(const struct v3dc_kernel_options *)options
@@ -279,11 +314,12 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
     }
 }
 
-- (BroadcomV3D71KernelProgram *)programFor:(BroadcomV3D71KnownArguments *)set
+- (BroadcomV3D71KernelProgram *)programFor:(BroadcomV3D71KnownArguments *)set never:(BOOL *)never
 {
     id keeper = _keeper; // has what the options point to
     BroadcomV3D71KernelProgram *general = _general;
-    if (keeper == nil || general == nil) {
+    *never = keeper == nil || general == nil;
+    if (*never) {
         return nil;
     }
     struct v3dc_kernel_options options = _options;
@@ -303,14 +339,15 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
     options.known_plain = general->kernel->plain;
     options.known_apart = general->kernel->apart;
     options.known_rounds = general->kernel->rounds;
-    const struct v3dc_kernel *kernel = BroadcomV3D71CompileKernel(_device, _function, &options);
+    const struct v3dc_kernel *kernel = BroadcomV3D71CompileKernel(_device, _function, &options, never);
     if (kernel == NULL) {
         return nil;
     }
     BroadcomV3D71KernelProgram *program = [BroadcomV3D71KernelProgram new];
     program->kernel = kernel;
     // One that depends on none of the bytes is the one there is
-    if (!kernel->known_used || ![keeper intoMemory:program]) {
+    *never = !kernel->known_used;
+    if (*never || ![keeper intoMemory:program]) {
         return nil;
     }
     if (BroadcomV3D71PerfWanted()) { // for whom it is: how long a kernel takes goes by these numbers more than by anything else
@@ -327,7 +364,10 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
         [_device note:[NSString stringWithFormat:@"v3dperf: %@(known) of %u instructions is for%@", _function.name, kernel->program.instructions - kernel->program.table_words, said]];
     }
     // It begins with jobs as large as the other's now are, or would be: with known arguments a loop may be gone, and with it the sign that a thread may take long
-    atomic_store(&program->threadsAtOnce, atomic_load(&general->threadsAtOnce) ?: BroadcomV3D71FirstThreads(&general->kernel->program));
+    const uint32_t both[2] = {atomic_load(&general->threadsAtOnce[0]), atomic_load(&general->threadsAtOnce[1])};
+    for (int k = 0; k < 2; k++) {
+        atomic_store(&program->threadsAtOnce[k], both[0] != 0 || both[1] != 0 ? both[k] : BroadcomV3D71FirstThreads(&general->kernel->program, k == 1));
+    }
     atomic_store(&program->tooLongAt, atomic_load(&general->tooLongAt));
     atomic_store(&program->mostAtOnce, atomic_load(&general->mostAtOnce));
     return program;
@@ -336,7 +376,8 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
 - (BroadcomV3D71KnownArguments *)setOf:(const struct BroadcomV3D71Piece *)pieces count:(uint32_t)count groups:(const uint32_t *)groups program:(BroadcomV3D71KernelProgram **)program
 {
     *program = nil;
-    if (count == 0 || count > V3DC_KNOWN || atomic_load_explicit(&_nobodyLooks, memory_order_relaxed)) {
+    const uint64_t from = atomic_load_explicit(&_looksFrom, memory_order_relaxed);
+    if (count == 0 || count > V3DC_KNOWN || (from != 0 && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < from)) {
         return nil;
     }
     size_t bytes = 0;
@@ -367,8 +408,12 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
         }
     }
     if (set == nil && _went >= kTooMany) { // some have programs, and what comes beside them changes all the time
-        os_unfair_lock_unlock(&_lock);
-        return nil;
+        if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < _newFrom) {
+            os_unfair_lock_unlock(&_lock);
+            return nil;
+        }
+        _went = 0;
+        atomic_store(&_looksFrom, 0);
     }
     if (set == nil) {
         if (_all.count >= kSets || (_all.count + 1) * bytes > kSetBytes) {
@@ -391,9 +436,12 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
             }
             _went += gone != nil;
             if (gone == nil || _went >= kTooMany) {
-                if (_went >= kTooMany && ready == 0) {
-                    atomic_store(&_nobodyLooks, YES);
-                    [_all removeAllObjects];
+                if (_went >= kTooMany) {
+                    _newFrom = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + kRest * NSEC_PER_SEC;
+                    if (ready == 0) {
+                        atomic_store(&_looksFrom, _newFrom);
+                        [_all removeAllObjects];
+                    }
                 }
                 os_unfair_lock_unlock(&_lock);
                 return nil;
@@ -418,7 +466,7 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
     }
     if (BroadcomV3D71KnowsAtOnce()) {
         os_unfair_lock_lock(&set->_lock);
-        const BOOL makes = set->_state == kWatched;
+        const BOOL makes = set->_state == kWatched && BroadcomV3D71TriesNow(&set->_again);
         set->_state = makes ? kCompiling : set->_state;
         os_unfair_lock_unlock(&set->_lock);
         if (makes) {
@@ -437,8 +485,7 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
     }
     if (ready > kReady && oldest != nil) {
         os_unfair_lock_lock(&oldest->_lock);
-        had = oldest->_state == kMade ? [oldest becomes:kWatched] : nil;
-        oldest->_gone += had != nil;
+        had = oldest->_state == kMade ? [oldest goes] : nil;
         os_unfair_lock_unlock(&oldest->_lock);
     }
     BroadcomV3D71KernelProgram *small = nil;

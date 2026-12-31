@@ -7,6 +7,7 @@
 //
 
 #import "BroadcomV3D71Blit.h"
+#import "BroadcomV3D71Pace.h"
 #import "BroadcomV3D71Buffer.h"
 #import "BroadcomV3D71CommandList.h"
 #import "BroadcomV3D71CommandQueue.h"
@@ -121,25 +122,11 @@ static void copyPart(const struct BroadcomV3D71Part *to, const struct BroadcomV3
     return self;
 }
 
-/// A copy that cannot be made is left out: said to the log, once in the same words, and to the program by the command buffer's error.
+/// A copy that cannot be made is left out: said to the log, and to the program by the command buffer's error.
 - (void)refuse:(NSString *)what
 {
-    static NSMutableSet<NSString *> *said;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        said = [NSMutableSet set];
-    });
     NSString *text = [@"a copy is left out: " stringByAppendingString:what];
-    BOOL known;
-    @synchronized(said) {
-        known = [said containsObject:what];
-        if (!known && said.count < 512) {
-            [said addObject:what];
-        }
-    }
-    if (!known) {
-        [(BroadcomV3D71Device *)_buffer.device say:text];
-    }
+    [(BroadcomV3D71Device *)_buffer.device say:text];
     [_buffer lacks:text];
 }
 
@@ -240,6 +227,7 @@ static void copyPart(const struct BroadcomV3D71Part *to, const struct BroadcomV3
             [buffer lacks:@"a copy is left out: there was no memory for a texture's filling" code:MTLCommandBufferErrorOutOfMemory];
             return;
         }
+        BROADCOMV3D71_WRITES_INTO(to);
         memset_pattern16(lines, sixteen.bytes, line * part.height); // (a line is whole pixels, and 16 bytes are)
         const struct BroadcomV3D71Part from = {.bytes = lines, .pixelBytes = part.pixelBytes, .rowBytes = line, .width = part.width, .height = part.height, .depth = 1};
         copyPart(&part, &from, buffer);
@@ -268,6 +256,7 @@ static void copyPart(const struct BroadcomV3D71Part *to, const struct BroadcomV3
     NSData *sixteen = [NSData dataWithBytes:pattern length:sizeof(pattern)];
     [_resources addObject:to];
     [_copies addObject:^{
+        BROADCOMV3D71_WRITES_INTO(to);
         [to bringRows];
         for (NSUInteger z = 0; z < part.depth; z++) {
             for (NSUInteger y = 0; y < part.height; y++) {
@@ -311,6 +300,7 @@ static void copyPart(const struct BroadcomV3D71Part *to, const struct BroadcomV3
         BroadcomV3D71PixelOfColour(MTLPixelFormatA8Unorm, colour, alpha);
         const uint8_t value = alpha[0];
         [_copies addObject:^{
+            BROADCOMV3D71_WRITES_INTO(to);
             [to bringRows];
             for (NSUInteger y = 0; y < alphas.height; y++) {
                 memset(alphas.bytes + alphas.rowBytes * y, value, alphas.width);
@@ -378,6 +368,7 @@ static void copyPart(const struct BroadcomV3D71Part *to, const struct BroadcomV3
     for (unsigned i = 0; i < count; i++) {
         const struct BroadcomV3D71Part a = in[i], b = out[i];
         [_copies addObject:^{
+            BROADCOMV3D71_WRITES_INTO(to);
             [from bringRows];
             [to bringRows];
             copyPart(&b, &a, buffer);
@@ -479,6 +470,7 @@ static NSUInteger slicesOf(id<MTLTexture> texture)
     const BOOL cached = isCached(source);
     [_copies addObject:^{
         BroadcomV3D71Texture *const to = (BroadcomV3D71Texture *)destination;
+        BROADCOMV3D71_WRITES_INTO(to);
         if (!turns && [to movePastRows:(MTLRegion){origin, size} level:level slice:slice lines:&in cached:cached toTexture:YES by:kBroadcomV3D71FromBuffer]) {
             return;
         }
@@ -560,6 +552,7 @@ static NSUInteger slicesOf(id<MTLTexture> texture)
     }
     [_resources addObject:ours];
     [_copies addObject:^{
+        BROADCOMV3D71_WRITES_INTO(ours);
         [ours bringRows];
         for (NSUInteger slice = 0; slice < slices; slice++) {
             struct BroadcomV3D71Part above, level;
@@ -657,6 +650,7 @@ static NSUInteger slicesOf(id<MTLTexture> texture)
 
 - (void)endEncoding
 {
+    BROADCOMV3D71_OWN_CALL;
     if (!_ended) {
         _ended = YES;
         NSArray<void (^)(void)> *copies = [_copies copy];

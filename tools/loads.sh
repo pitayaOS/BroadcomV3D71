@@ -5,11 +5,32 @@
 #
 # loads.sh <soft.dylib> [<random scenes, 40 if not said>]: whether a pass leaves out the loads that it may, and no other. tools/loads.m's cases are drawn three times: by this Mac's GPU, by our
 # plug-in on the software GPU (tools/soft/build.sh makes it), and there once more with every load (V3DLOADS=1). In a tile that is not loaded that GPU has what the tile before it left, as
-# the V3D has, so a load too few is a wrong picture. V3DCOVERED=2: these pictures are small, and else nothing in them is worth being looked at. The job files say which groups of tiles are loaded (tools/loads.py --check).
+# the V3D has, so a load too few is a wrong picture. V3DCOVERED=2: these pictures are small, and else nothing in them is worth being looked at. The job files say which groups of tiles are loaded (tools/loads.py --check),
+# and whether the kext is asked for empty tiles: not of a pass whose draws cover all that is loaded, but which groups it drew has to be known all the same, or others copy the whole picture.
+#   loads.sh planted <soft.dylib> [<words of a name>]    the plug-in with one mistake each, which this has to find
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ $# -ge 1 ] || { sed -n '6,9p' "$0"; exit 2; }
+[ $# -ge 1 ] || { sed -n '6,12p' "$0"; exit 2; }
+if [ "$1" = planted ]; then
+    soft="${2:?the V3D in software}"; only="${3:-}"; work="$(mktemp -d "${TMPDIR:-/tmp}/planted.XXXXXX")"; trap 'rm -rf "$work"' EXIT; missed=0
+    bash tools/loads.sh "$soft" 4 > "$work/said.txt" 2>&1 || { echo "planted: FAILED: something is wrong without a mistake too: $(grep 'FAILED\|WRONG' "$work/said.txt" | head -2 | cut -c1-300)"; exit 1; }
+    plant() { # <name> <what is there> <what is there instead>
+        case "$1" in *"$only"*) ;; *) return;; esac
+        rm -rf "$work/source" "$work/v.bundle"; cp -R BroadcomV3D71MTLDriver "$work/source"; cp -R build/BroadcomV3D71MTLDriver.bundle "$work/v.bundle"
+        python3 -I -c 'import sys; p, a, b = sys.argv[1:]; s = open(p).read(); assert s.count(a) == 1; open(p, "w").write(s.replace(a, b))' "$work/source/BroadcomV3D71RenderPass.m" "$2" "$3" 2> /dev/null || { echo "$1: FAILED: there is no such place any more"; missed=1; return; }
+        xcrun clang -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -mmacosx-version-min=26.5 -arch arm64 -O1 -fobjc-arc -fmodules -w -bundle -framework Foundation -framework Metal -framework IOKit -framework IOSurface \
+            -IBroadcomV3D71 -I"$work/source/mesa" -Icompiler -o "$work/v.bundle/Contents/MacOS/BroadcomV3D71MTLDriver" "$work"/source/*.m "$work"/source/*.c
+        codesign -f -s - "$work/v.bundle" 2> /dev/null
+        if V3DBUNDLE="$work/v.bundle" bash tools/loads.sh "$soft" 4 > "$work/said.txt" 2>&1; then echo "$1: FAILED: nobody saw it"; missed=1; else echo "$1: seen: $(grep -m 1 'FAILED\|WRONG' "$work/said.txt" | cut -c1-200)"; fi
+    }
+    plant "the kext looks for empty tiles where there are none" "spares != 0 && draw->binStart != draw->binEnd;" "NO;"
+    plant "the groups of such a pass are not known" "    return twoLists || full || only != NULL;" "    return twoLists || only != NULL;"
+    plant "none of the groups of such a pass is known" "        named->covered = bytes;" "        named->covered = 0;"
+    plant "some covered groups count as all" "    const uint32_t spares = coveredIn(pass, covers, groupX, groupY, firstX, firstY, endX, endY);" "    const uint32_t spares = coveredIn(pass, covers, groupX, groupY, firstX, firstY, firstX + 1, firstY + 1);"
+    plant "who reads the tile does not count" "        reach.afterReader = self->_readsTile;" "        reach.afterReader = NO;"
+    exit $missed
+fi
 soft="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 work="$(mktemp -d "${TMPDIR:-/tmp}/loads.XXXXXX")"
 trap 'rm -rf "$work"' EXIT

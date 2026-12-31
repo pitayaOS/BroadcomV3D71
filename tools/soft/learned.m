@@ -516,10 +516,10 @@ int main(int argc, char **argv)
         }
         return 0;
     }
+    againAfter(argv);
     byProcessor = getenv("V3DHOW") != NULL && strcmp(getenv("V3DHOW"), "cpu") == 0;
     device = pretendDevice();
     fprintf(stderr, "learned: on %s\n", device.name.UTF8String ?: "nothing");
-    againAfter(argv);
     int wrong = 0;
     for (int i = 2; i < argc; i++) {
         @autoreleasepool {

@@ -7,17 +7,20 @@
 #   right   cases of tools/once.m, each pass for itself ("-apart") and as one ("-as-one"): every byte that a job may write is compared. Is a list that joins passes right on a V3D, and the store into the
 #           copy alone, and the pass without draws that brings tiles? Where "-apart" is wrong too it is no matter of joining
 #   times   a large window dragged at 3840 x 2160, one picture, three ways, each job five times: the least time of each. Nothing is compared
+# once.sh <new folder> hidden: the same for draws that a later one covers (BroadcomV3D71Hidden.h), passes drawn as one where they can be:
+#   right   cases of tools/hidden.m, with all draws ("-all", V3DHIDDEN=0) and without those that nobody sees, or around what covers them ("-hidden", V3DHIDDEN=2: wherever it can be, whatever it costs)
+#   times   the large window, with all draws and as the driver itself decides it; also without the colour that lives in the tiles alone
 # As the kext does it, groups of tiles without anything in them are left out (shorten.py): else the passes for themselves would take far longer under Linux than in macOS.
 #   V3DPATCH=10   V3DSOFTBASE=10000000: Linux may have its buffer at 0xc780000, and the jobs' memory has to begin behind that
-#   CASES="forty again"   these cases of tools/once.m alone
+#   CASES="forty again"   these cases of tools/once.m or tools/hidden.m alone
 #   ATONCE=4   so many scenes are made side by side; <new folder>/work takes some 20 GB, and is not needed on the Pi
 set -euo pipefail
-V="${1:?a new folder}"; mkdir "$V"; V="$(cd "$V" && pwd)"; cd "$(dirname "$0")/../.."
+V="${1:?a new folder}"; about="${2:-once}"; [ "$about" = once ] || [ "$about" = hidden ] || { echo "once.sh: once or hidden, and not $about" >&2; exit 2; }; mkdir "$V"; V="$(cd "$V" && pwd)"; cd "$(dirname "$0")/../.."
 export V3DPATCH="${V3DPATCH:-10}" V3DSOFTBASE="${V3DSOFTBASE:-10000000}" V3DBUNDLE="${V3DBUNDLE:-$PWD/build/BroadcomV3D71MTLDriver.bundle}"
 soft="$PWD/build/soft"; mkdir -p "$V/work" "$V/right/jobs" "$V/times/jobs"
 python3 -B tools/visit/noticed.py # (whether a byte that is really wrong is noticed)
 flags=(-mmacosx-version-min=26.5 -arch arm64 -O1 -g -fobjc-arc -fmodules -Wall -framework Foundation -framework Metal -framework IOSurface)
-for t in once recorded; do
+for t in "$about" recorded; do
     xcrun metal -mmacosx-version-min=26.0 -o "$V/work/$t.metallib" "tools/$t.metal"
     xcrun clang "${flags[@]}" "tools/$t.m" "$soft/soft.dylib" -o "$V/work/$t" 2>&1 | { grep -v "built for newer" || true; }
 done
@@ -77,7 +80,7 @@ made() { # <right|times> <scene> -- <setting>... -- <program> <argument>...: its
     if [ "$set" = right ]; then while IFS= read -r f; do echo "limits 2 0.002" >> "$to/$f"; done < "$to/left.txt"; fi
     while IFS= read -r f; do gzip -c "$to/$f" > "$V/$set/jobs/$name/$f.gz" || return 1; done < "$to/left.txt"
     (cd "$to" && xargs awk '($1 == "span" || $1 == "own") { print $2, $3 }' < left.txt) | sort -u | python3 -I -c 'import sys; print(max(sum(int(w, 16) for w in l.split()) for l in sys.stdin))' > "$V/work/$name.end" || return 1
-    echo "$name: $said; $(grep -h '^once:\|^recorded:' "$to/said.txt" | tail -1)"
+    echo "$name: $said; $(grep -h '^once:\|^hidden:\|^recorded:' "$to/said.txt" | tail -1)"
 }
 tried() { # <right|times> <scene>: its jobs once more from their files alone, as the Pi will have them
     local at="$V/work/tried-$2"; mkdir "$at"; ln -s "$V/$1/jobs" "$at/jobs"
@@ -96,6 +99,41 @@ cmp -s "$V/work/window.txt" "$V/work/window1.txt" && { echo "once.sh: FAILED: th
 onecolour=("$V/work/recorded" "$V/work/recorded.metallib" "$V/work/window1.txt" 2)
 
 # ---- the largest first
+# (V3DSOFTCLOCK: the V3D in software takes seconds for a large picture, and by the clock the driver would join the passes of the two in different ways)
+all=(V3DSOFTCLOCK=1000 V3DHIDDEN=0 "${one[@]}") hidden=(V3DSOFTCLOCK=1000 V3DHIDDEN=1 "${one[@]}") anyway=(V3DSOFTCLOCK=1000 V3DHIDDEN=2 "${one[@]}")
+alike() { # <right|times> <scene> <scene with hidden draws>: the same jobs with the same draws, but for what is hidden
+    local said; said="$(python3 -B tools/hiddenlists.py "$V/$1/jobs/$2" "$V/$1/jobs/$3")" || { echo "$3: FAILED: these are other jobs than those of $2: $said"; return 1; }
+    echo "$3: ${said#hiddenlists: }" >&2 # (what the loop below says goes into a plan)
+}
+if [ "$about" = hidden ]; then
+    start made times window-all -- "${all[@]}" -- "${draws[@]}"; start made times window-hidden -- "${hidden[@]}" -- "${draws[@]}"
+    start made times window-one-colour-all -- "${all[@]}" -- "${onecolour[@]}"; start made times window-one-colour-hidden -- "${hidden[@]}" -- "${onecolour[@]}"
+    read -r -a cases <<< "${CASES:-whole frame six title passes sampled fills second-beside half-over after-whole-0 after-frame-0 after-frame-1 after-frame-2 after-the-last half red}"
+    for c in "${cases[@]}"; do
+        start made right "$c-all" -- "${all[@]}" -- "$V/work/hidden" "$V/work/hidden.metallib" "$V/work/$c-all.out" cases "$c"
+        start made right "$c-hidden" -- "${anyway[@]}" -- "$V/work/hidden" "$V/work/hidden.metallib" "$V/work/$c-hidden.out" cases "$c"
+    done; over
+    for w in window window-one-colour; do # (else the times say nothing about it)
+        alike times "$w-all" "$w-hidden" || exit 1
+        # four fills of 1,118 areas are hidden in each picture
+        awk -v w="$w" '/^PICTURE/ { pictures++ } /^recorded:/ { less = $(NF - 4) } END { printf "%s: %d areas less in %d pictures\n", w, less, pictures; exit !(pictures > 0 && less >= 4000 * pictures) }' "$V/work/$w-hidden/said.txt" \
+            || { echo "once.sh: FAILED: $w: that is less than its window has"; exit 1; }
+    done
+    for c in "${cases[@]}"; do
+        cmp -s "$V/work/$c-all.out" "$V/work/$c-hidden.out" || { echo "$c: FAILED: the V3D in software draws something else without what is hidden"; exit 1; }
+        alike right "$c-all" "$c-hidden" || exit 1
+        ! grep -q ': 0 left out, 0 drawn around' "$V/work/$c-hidden/said.txt" || { echo "$c: FAILED: nothing is hidden"; exit 1; }
+        echo "$c-all 1 whether all draws of $c are right"; echo "$c-hidden 1 whether it is right without what nobody sees"
+    done > "$V/work/right.plan"
+    { echo "window-all 5 how long a V3D takes for a picture of a large window, passes as one, with every draw"; echo "window-hidden 5 the same without the draws that a later one covers"
+      echo "window-one-colour-all 5 as window-all, but no draw uses a colour that lives in the tiles alone: 64 x 64 instead of 64 x 32"; echo "window-one-colour-hidden 5 as window-hidden, likewise"
+       # and at the end, as no V3D has run tiles that store nothing out of such jobs: what a picture's time goes to (parts.py)
+       for w in window-all window-hidden; do for p in memoryless drawless neither; do
+           python3 -B tools/visit/parts.py "$V/times/jobs/$w" "$V/times/jobs/$w-$p" $p >&2 || exit 1
+           case $p in memoryless) said="its tiles neither loaded nor stored";; drawless) said="its tiles loaded and stored, and nothing drawn into them";; *) said="neither: sorting, and the way over the tiles";; esac
+           echo "$w-$p 5 $w, $said"
+       done; done; } > "$V/work/times.plan" || exit 1
+else
 start made times window-one-colour -- "${one[@]}" -- "${onecolour[@]}"; start made times window-one-colour-apart -- "${apart[@]}" -- "${onecolour[@]}"
 start made times window-apart -- "${apart[@]}" -- "${draws[@]}"; start made times window-as-one -- "${one[@]}" -- "${draws[@]}"; start made times window-plain -- "${plain[@]}" -- "${draws[@]}"
 read -r -a cases <<< "${CASES:-forty again chain twin half levels byprocessor beside secondlater nothing lastread laterkernel aliased}"
@@ -113,6 +151,7 @@ done > "$V/work/right.plan"
 { echo "window-apart 5 how long a V3D takes for a picture of a large window, each pass for itself"; echo "window-as-one 5 the same with all passes as one that can be"
   echo "window-plain 5 the same as the driver itself decides it"; echo "window-one-colour 5 as window-as-one, but no draw uses a colour that lives in the tiles alone: 64 x 64 instead of 64 x 32"
   echo "window-one-colour-apart 5 as window-apart, likewise"; } > "$V/work/times.plan"
+fi
 end="$(cat "$V/work"/*.end | sort -n | tail -1)"
 for set in right times; do
     { echo "seconds 240"; printf 'bytes %x\n' $(((end + 0xfffff) & ~0xfffff)); echo "gpu 7.1.$V3DPATCH"; echo "from $V3DSOFTBASE"; cat "$V/work/$set.plan"; } > "$V/$set/plan.txt"

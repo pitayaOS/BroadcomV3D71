@@ -56,6 +56,8 @@ vertex float4 hands_far(uint i [[vertex_id]], constant Address &a [[buffer(1)]],
     return float4(-3, -3, 0, 1);
 }
 
+/// What lies over a film (COVER)
+fragment float4 covers() { return float4(0.125, 0.75, 0.5, 1); }
 fragment float4 nothing()
 {
     return 0;

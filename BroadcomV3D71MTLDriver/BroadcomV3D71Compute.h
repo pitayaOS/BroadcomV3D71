@@ -23,8 +23,7 @@ struct BroadcomV3D71ListedBuffer;
 @public
     const struct v3dc_kernel *kernel;
     BroadcomV3D71Memory *code, *spill;
-    BOOL saidNoMemory;
-    _Atomic uint32_t threadsAtOnce; // that one of the GPU's jobs runs, by what the last ones took; 0: none has run
+    _Atomic uint32_t threadsAtOnce[2]; // that one of the GPU's jobs runs, by what the last ones took: where nobody else waits, and a short one; 0: none has run
     _Atomic uint64_t tooLongAt;     // when that was, in ns since the start of the machine
     _Atomic uint32_t mostAtOnce;    // and never more, since a job of many times that took too long; 0: none did
     BroadcomV3D71KnownSets *known;  // the programs for known arguments that it has beside it (BroadcomV3D71Known.h), or nil
@@ -32,7 +31,10 @@ struct BroadcomV3D71ListedBuffer;
 @end
 
 /// How many threads the first job of a program runs, before any has said how long it takes
-uint32_t BroadcomV3D71FirstThreads(const struct v3dc_program *program);
+uint32_t BroadcomV3D71FirstThreads(const struct v3dc_program *program, BOOL isShort);
+
+/// For how many microseconds a kernel of this program has the GPU at a time from here on, "pace parts=<n>" (BroadcomV3D71Told.h). 0: as long as one of WindowServer's own, for which this does not count; 1: as without a word
+void BroadcomV3D71PartsTake(int microseconds);
 
 @interface BroadcomV3D71ComputePipelineState : _MTLComputePipelineState <MTLComputePipelineState>
 /// `checked`: `refused` is found out now, which translates the kernel once

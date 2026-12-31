@@ -48,4 +48,10 @@ enum { kBroadcomV3D71HeapUnit = 256, kBroadcomV3D71TextureAlignment = 4096 };
 /// Whether there is such a buffer over some of these bytes
 - (BOOL)hasBufferIn:(NSRange)range;
 
+// For -contentsNumber (BroadcomV3D71Texture.h):
+/// Something writes into one of the heap's textures from here on, or has done so and has told of it
+- (void)writes:(BOOL)begins;
+/// How many buffers there have been. kBroadcomV3D71NotKnown: somebody writes into the heap now, a buffer lies over the bytes of this copy's texture, or the texture has given them up
+- (uint64_t)renewalsFor:(BroadcomV3D71Copy *)copy;
+
 @end

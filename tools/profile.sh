@@ -9,7 +9,7 @@
 #   profile.sh use <profile>|none      from now on tools/llvm.sh, mesa-plugin.sh and compiler.sh build with it, or as always; builds all three, and the bundle
 #   profile.sh compare <bundle> <other bundle> <folder>...    are the programs the same, and how much work were they
 # A profile is only good for the sources that it was made with (what has changed since is built without), so it is made last; and the programs that come with
-# the plug-in after it (tools/given.sh make), for each build has a number of its own. It has names and numbers of our compiler, LLVM and Mesa, nothing of
+# the plug-in after it (tools/given.sh make). It changes no program, so what is kept stays in use (compiler/made.txt). It has names and numbers of our compiler, LLVM and Mesa, nothing of
 # macOS; it stays in build/ all the same.
 set -euo pipefail; cd "$(dirname "$0")/.."; root="$(pwd -P)"; tool="$root/build/given"; mkdir -p build/logs build/profile
 fail() { echo "profile.sh: FAILED: $*" >&2; exit 1; }
@@ -52,18 +52,9 @@ compare)
     [ $# -ge 4 ] || fail "compare <bundle> <other bundle> <folder>..."; one="$2"; other="$3"; shift 3
     t="$(mktemp -d "$root/build/profile/compare.XXXXXX")"; trap 'rm -rf "$t"' EXIT
     cp -R "$one" "$t/one.bundle"; cp -R "$other" "$t/other.bundle"; rm -rf "$t"/*.bundle/Contents/Resources/Programs
-    # the other's file gets the number of the one: then what it makes has the same names (readNumbers() in BroadcomV3D71Compiler.m)
-    /usr/bin/python3 -I - "$t/one.bundle/$library" "$t/other.bundle/$library" <<'P'
-import struct, sys
-def number(data):
-    at = struct.unpack_from(">5I", data, 8)[2] + 32
-    while struct.unpack_from("<I", data, at)[0] != 0x1B:  # LC_UUID
-        at += struct.unpack_from("<I", data, at + 4)[0]
-    return slice(at + 8, at + 24)
-one, other = (bytearray(open(name, "rb").read()) for name in sys.argv[1:])
-other[number(other)] = one[number(one)]
-open(sys.argv[2], "wb").write(other)
-P
+    # the other's file says that it is of the one's making: then what it makes has the same names (struct v3dc_made)
+    read -r _ making _ sources _ <<< "$(/usr/bin/python3 -I tools/made.py read "$t/one.bundle/$library")"
+    /usr/bin/python3 -I tools/made.py set "$t/other.bundle/$library" making="$making" sources="$sources"
     codesign --force --sign - "$t/other.bundle/$library" "$t/other.bundle" 2> /dev/null
     for which in one other; do
         mkdir "$t/$which"; V3DCACHE="$t/$which" all_of "build/logs/compare-$which.txt" "$t/$which.bundle" "$@" > /dev/null

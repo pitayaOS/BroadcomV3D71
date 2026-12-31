@@ -63,6 +63,27 @@ static uint8_t *at(uint32_t a, unsigned bytes)
 	if (page == NULL || s_pages[(a + bytes - 1) >> PAGE] == NULL) { if (!strayed) stray = a; strayed = true; memset(outside, 0, sizeof(outside)); return outside; }
 	return page + (a & ((1u << PAGE) - 1));
 }
+/* The processor's caches (V3DSOFTCACHES of soft.m): a bit for each line of 64 bytes of a program's memory that they may have. `s_clean`: the line was written out for the job that comes; `s_wrote`: a tile was
+ * stored there. Only what the tiles of a pass load and store is looked at. What programs read and write (at()) is not: the driver has the caches written out for that once for a command buffer */
+static uint8_t *s_clean[1u << (32 - PAGE)], *s_wrote[1u << (32 - PAGE)]; static bool s_unclean; static uint32_t s_unclean_at;
+void softgpu_lines(uint32_t address, uint8_t *clean, uint8_t *wrote, uint64_t bytes)
+{
+	for (uint64_t k = 0; k < bytes; k += 1u << PAGE) {
+		const uint32_t page = (uint32_t)((address + k) >> PAGE) & ((1u << (32 - PAGE)) - 1);
+		s_clean[page] = clean == NULL ? NULL : clean + k / 512; s_wrote[page] = wrote == NULL ? NULL : wrote + k / 512;
+	}
+}
+bool softgpu_unclean(uint32_t *address) { const bool was = s_unclean; *address = s_unclean_at; s_unclean = false; return was; }
+/* A tile's pixel is loaded from here, or stored: a line that is stored into has to be out of the caches, too, or it comes over that later */
+static void tile_at(uint32_t a, unsigned bytes, bool stores)
+{
+	for (uint32_t k = a >> 6; k <= (a + bytes - 1) >> 6; k++) {
+		const uint32_t page = k >> (PAGE - 6), byte = (k & ((1u << (PAGE - 6)) - 1)) >> 3; const uint8_t bit = (uint8_t)(1u << (k & 7));
+		if (s_clean[page] == NULL) continue;
+		if ((s_clean[page][byte] & bit) == 0 && !s_unclean) { s_unclean = true; s_unclean_at = k << 6; }
+		if (stores) s_wrote[page][byte] |= bit;
+	}
+}
 /* What each byte that a job writes into a buffer is, by the instruction that made it (enum number), and 128 if this job wrote it; and the pictures that it writes into. For
  * softgpu_told(), which says it to whoever compares the bytes with another GPU's */
 static uint8_t *s_numbers[1u << (32 - PAGE)];
@@ -414,6 +435,11 @@ static bool sample(struct batch *t, unsigned waddr, const uint32_t s[LANES], con
 	if (cube || (given & 1)) one_level(at(p0 & ~31u, 24), x.f->bytes, &x.tree);
 	unsigned words = 0; for (unsigned k = 0; k < 4; k++) words += p0 >> k & 1;
 	if (t->last - t->first + words > FIFO) UNKNOWN("too many results wait");
+	if (s_trace != NULL) { /* V3DSOFTTRACE */
+		bool on[LANES]; uint32_t more[1 + 2 * LANES] = { p0 & ~31u };
+		EACH { on[l] = masked ? active[l] : t->square[l]; more[1 + l] = s[l]; more[1 + LANES + l] = given & 1 ? t->place[0][l] : 0; }
+		trace_ask(3u << 28 | words << 20, on, more, 1 + 2 * LANES);
+	}
 	const uint32_t top = x.t.max_level - LEAST(x.t.base_level, x.t.max_level);
 	const bool whole = x.f->kind == UINT || x.f->kind == SINT || x.f->kind == PACKED1010102UI;
 	float places[LANES][3]; EACH { places[l][0] = f32(s[l]); places[l][1] = given & 1 ? f32(t->place[0][l]) : 0; places[l][2] = (x.deep || cube) && (given & 2) ? f32(t->place[1][l]) : 0; }
@@ -487,10 +513,20 @@ static void fresh(struct batch *t)
 	EACH { t->a[l] = noise() & 1; t->b[l] = noise() & 1; }
 	t->to_switch = t->to_jump = -1;
 }
+static unsigned long s_steps; /* instructions of the last batch, or until something went wrong */
 static bool finish(struct batch *t, uint32_t program, uint32_t uniforms, bool single, const char *of)
 {
-	t->ip = program; t->up = uniforms; t->locked = single;
-	for (unsigned long n = 0; !t->done; n++) if (!step(t) || t->waits || n > 20000000) { if (s_why[0] == 0) snprintf(s_why, sizeof(s_why), "a %s program at %x does not end well", of, program); return false; }
+	t->ip = program; t->up = uniforms; t->locked = single; s_steps = 0;
+	/* V3DSOFTTRACE: only what fragment programs do goes there */
+	static FILE *trace; static bool asked_for; if (!asked_for) { asked_for = true; if (getenv("V3DSOFTTRACE") != NULL) trace = fopen(getenv("V3DSOFTTRACE"), "wb"); }
+	s_trace = t->paints ? trace : NULL;
+	if (s_trace != NULL) {
+		if (s_traced == NULL || s_trace_from != program) { free(s_traced); s_traced = calloc(TRACED, 1); s_trace_from = program; }
+		uint32_t squares = 0, more[1 + LANES] = { program }; EACH { squares += l % 4 == 0 && t->square[l]; more[1 + l] = (uint32_t)t->px[l] | (uint32_t)t->py[l] << 16; }
+		trace_ask(1u << 28 | squares << 20, t->on, more, 1 + LANES);
+	}
+	for (unsigned long n = 0; !t->done; n++, s_steps++) if (!step(t) || t->waits || n > 20000000) { if (s_why[0] == 0) snprintf(s_why, sizeof(s_why), "a %s program at %x does not end well", of, program); return false; }
+	if (s_trace != NULL) { const uint32_t through = 4u << 28; fwrite(&through, 4, 1, s_trace); fflush(s_trace); }
 	return true;
 }
 
@@ -504,6 +540,9 @@ struct state { /* what the binner's list has set when it comes to a draw */
 struct corner { float x, y, z, w, sx, sy, sz; }; /* where it is before the division, and in 64ths of a pixel */
 struct triangle { struct corner c[3]; uint32_t values, state, number, implicit; bool forward, line; }; /* `line`: from corner 0 to corner 1 */ /* `values`: of the first corner's in s_values. `implicit`: two before the function's own, of points */
 static struct state *s_states; static uint32_t s_state_count;
+/* V3DSOFTPAINTS=1: what each job's draws made the GPU do, counted where it is done and not by what the driver thinks of them; 2: each draw too. `squares`: of four pixels, for all four of which the
+ * program runs; `tiles`: with a pixel of the draw; `steps`: instructions for these squares */
+static struct paint { uint64_t pixels, squares, tiles, steps; uint32_t vertices, last; } *s_paints;
 static struct triangle *s_triangles; static uint32_t s_triangle_count, s_triangle_room;
 static float *s_values; static uint32_t s_value_count, s_value_room;
 
@@ -730,6 +769,7 @@ static bool draw(const struct state *now, uint32_t mode, const uint32_t *order, 
 	if (r.number_of_varyings_in_fragment_shader + r.insert_primitive_id_as_first_varying_to_fragment_shader > 64) UNKNOWN("more than 64 numbers for a fragment");
 	const uint32_t varyings = r.number_of_varyings_in_fragment_shader;
 	s_states = realloc(s_states, sizeof(*s_states) * ++s_state_count); s_states[s_state_count - 1] = *now;
+	s_paints = realloc(s_paints, sizeof(*s_paints) * s_state_count); s_paints[s_state_count - 1] = (struct paint){ .last = UINT32_MAX };
 	/* what is left over of a list has no primitive, and its vertices are not shaded: the vertex function of the scene storeindexed counts them (58 indices of triangles), and is
 	 * right on a V3D */
 	bool anew = false; for (uint32_t k = 0; k < count; k++) anew |= order[k] == UINT32_MAX;
@@ -742,6 +782,7 @@ static bool draw(const struct state *now, uint32_t mode, const uint32_t *order, 
 	if (high - low > 1u << 26) UNKNOWN("indices that are %u apart", high - low);
 	uint32_t *slot = calloc(high - low + 1ul, 4), *once = malloc(4ul * count), different = 0;
 	for (uint32_t k = 0; k < count; k++) if (order[k] != UINT32_MAX && slot[order[k] - low] == 0) { once[different] = order[k]; slot[order[k] - low] = ++different; }
+	s_paints[s_state_count - 1].vertices = different * instances;
 	struct shaded *shades = malloc(sizeof(*shades) * different);
 	bool good = true;
 	for (uint32_t n = 0; n < instances && good; n++) {
@@ -1037,6 +1078,7 @@ static bool shade_squares(const struct triangle *t, const struct state *s, const
 	memset(s_tiles, 0, sizeof(s_tiles)); s_tiled = true;
 	for (uint32_t n = 0; n < 8; n++) if (n < s_pass.targets && s_pass.held[n] != 255) { s_tiles[n].bits = 1; EACH for (uint32_t q = 0; q < s_pass.samples; q++) for (int k = 0; k < 4; k++) b->held[n][q][k][l] = b->on[l] ? s_tile.colour[n][spot[l]][q][k] : 0; }
 	if (!finish(b, r->fragment_shader_code_address, r->fragment_shader_uniforms_address, r->fragment_shader_start_in_final_thread_section, "fragment")) return false;
+	s_paints[t->state].steps += s_steps * count;
 	EACH {
 		if (!b->on[l] || b->gone[l]) continue;
 		/* the samples that were covered and that the program has left */
@@ -1135,6 +1177,9 @@ static bool draw_tile(uint32_t left, uint32_t top)
 			}
 			if (covered == 0) continue;
 			s_reached = true;
+			struct paint *const paint = &s_paints[t->state]; const uint32_t here = top << 16 | left;
+			paint->squares++; for (uint32_t k = 0; k < 4; k++) paint->pixels += (covered >> 4 * k & 15) != 0;
+			paint->tiles += paint->last != here; paint->last = here;
 			squares[count][0] = x; squares[count][1] = y; squares[count++][2] = covered;
 			if (count < 4) continue;
 			for (int own = each; own <= (each ? 4 : 0); own++) if (!shade_squares(t, s, &r, (const double (*)[3])side, area, (const uint32_t (*)[3])squares, count, left, top, own)) return false;
@@ -1180,7 +1225,7 @@ static bool move_tile(bool loads, uint32_t buffer, uint32_t address, uint32_t ho
 	}
 	for (uint32_t y = 0; y < s_pass.tile[1] && top + y < s_pass.height; y++) for (uint32_t x = 0; x < s_pass.tile[0] && left + x < s_pass.width; x++) for (uint32_t q = 0; q < (all ? 4 : 1); q++) {
 		uint8_t raw[16], *to = raw; const uint32_t spot = y * SIDE + x, line = twice * (top + y) + (q >> 1), across = twice * (left + x) + (q & 1);
-		if (how == 0) to = at((turned ? address - line * stride_or_blocks : address + line * stride_or_blocks) + across * b, b);
+		if (how == 0) { const uint32_t pixel = (turned ? address - line * stride_or_blocks : address + line * stride_or_blocks) + across * b; to = at(pixel, b); tile_at(pixel, b, !loads); }
 		else {
 			to = at(address, b); if (strayed) return true;
 			if (loads) BroadcomV3D71MoveRect(&level, b, (struct BroadcomV3D71Rect){ across, line, 1, 1 }, raw, 16, to, false);
@@ -1225,7 +1270,7 @@ static bool render(uint32_t from, uint32_t end)
 	uint32_t raw[8][4] = { { 0 } }, list = 0, group[2] = { 1, 1 }, tiles[2] = { 0, 0 };
 	memset(&s_pass, 0, sizeof(s_pass)); memset(s_pass.held, 255, sizeof(s_pass.held)); for (int k = 0; k < 8; k++) s_pass.held[k] = 255;
 	memset(s_moved, 0, sizeof(s_moved));
-	bool begun = false; uint32_t groups = 0, with = 0, drawn = 0, reached = 0; /* groups named, with something in them, the tiles of these, and those that have something themselves */
+	bool begun = false, halves = false; uint32_t groups = 0, with = 0, drawn = 0, reached = 0; /* groups named, with something in them, the tiles of these, and those that have something themselves */
 	for (uint32_t a = from, n = 0; a != end; n++) {
 		const uint8_t *cl = at(a, 24);
 		if (strayed || n > 1u << 20) UNKNOWN("the renderer's list has no command at %x", a);
@@ -1244,13 +1289,14 @@ static bool render(uint32_t from, uint32_t end)
 			else if (p.sub_id == three.sub_id) { struct V3D71_TILE_RENDERING_MODE_CFG_RENDER_TARGET_PART3 q; V3D71_TILE_RENDERING_MODE_CFG_RENDER_TARGET_PART3_unpack(cl, &q); const uint64_t top = long_field(cl, 16, 56); raw[q.render_target_number & 7][2] |= (uint32_t)top << 8; raw[q.render_target_number & 7][3] = (uint32_t)(top >> 24); }
 			else {
 				s_pass.samples = p.multisample_mode_4x ? 4 : 1;
-				s_pass.width = p.image_width_pixels; s_pass.height = p.image_height_pixels; s_pass.targets = LEAST(p.number_of_render_targets, 8u); s_pass.tile[0] = 8u << p.log2_tile_width; s_pass.tile[1] = 8u << p.log2_tile_height; s_pass.depth_type = p.internal_depth_type;
+				s_pass.width = p.image_width_pixels; s_pass.height = p.image_height_pixels; s_pass.targets = LEAST(p.number_of_render_targets, 8u); s_pass.tile[0] = 8u << p.log2_tile_width; s_pass.tile[1] = 8u << p.log2_tile_height; s_pass.depth_type = p.internal_depth_type; halves = p.double_buffer_in_non_ms_mode;
+				if (halves && p.multisample_mode_4x) UNKNOWN("tiles in two halves with four samples");
 			}
 		} break;
 		CASE(SUPERTILE_COORDINATES)
 			if (!begun) {
 				begun = true;
-				const uint32_t pixels = s_pass.tile[0] * s_pass.tile[1] * s_pass.samples; /* as Mesa's v3d_choose_tile_size() has it: the memory for a tile's depths and that for its colours lend each other half */
+				const uint32_t pixels = s_pass.tile[0] * s_pass.tile[1] * s_pass.samples * (halves ? 2 : 1); /* (in two halves two of them are there at once) as Mesa's v3d_choose_tile_size() has it: the memory for a tile's depths and that for its colours lend each other half */
 				if (pixels * bytes > (pixels * 4 <= 8192 ? 32768u : 16384u)) UNKNOWN("tiles of %u x %u with %u bytes a pixel, which are too large", s_pass.tile[0], s_pass.tile[1], bytes);
 				if (s_frame[0] != s_pass.width || s_frame[1] != s_pass.height || s_frame[2] != s_pass.tile[0] || s_frame[3] != s_pass.tile[1] || tiles[0] != (s_pass.width + s_pass.tile[0] - 1) / s_pass.tile[0] || tiles[1] != (s_pass.height + s_pass.tile[1] - 1) / s_pass.tile[1])
 					UNKNOWN("the renderer has a frame of %u x %u in %u x %u tiles of %u x %u, the binner had one of %u x %u and tiles of %u x %u", s_pass.width, s_pass.height, tiles[0], tiles[1], s_pass.tile[0], s_pass.tile[1], s_frame[0], s_frame[1], s_frame[2], s_frame[3]);
@@ -1307,7 +1353,29 @@ static void asked(void)
 	s_only = getenv("V3DSOFTTILES") != NULL && atoi(getenv("V3DSOFTTILES")) == 2;
 	s_breaks = getenv("V3DSOFTBREAK") != NULL ? atoi(getenv("V3DSOFTBREAK")) : 0;
 	s_odd = getenv("V3DSOFTODD") != NULL ? (unsigned)atoi(getenv("V3DSOFTODD")) : 0; s_zeros_stay = s_odd & ODD_NOUGHTS; s_halves_cut = s_odd & ODD_HALVES;
+	s_helpers = getenv("V3DSOFTHELPERS") != NULL && atoi(getenv("V3DSOFTHELPERS")); /* as QPURUN_HELPERS (tools/qpu-run.c): a pixel beside the edge gets what it asks for, too, where no other of its square asks */
 	s_cuts = getenv("V3DSOFTCUT") != NULL && atoi(getenv("V3DSOFTCUT")); /* to see whether a picture differs only as Apple's GPUs cut the halves that they store */
+}
+/* For V3DSOFTPAINTS. Into how many tiles a triangle is sorted: by the rectangle around it, so of those that lie across more than a V3D has it */
+static void tell_paints(int how)
+{
+	struct paint all = { 0 }; uint64_t *sorted = calloc(s_state_count + 1ul, 8), *triangles = calloc(s_state_count + 1ul, 8), sum[2] = { 0, 0 };
+	for (uint32_t n = 0; n < s_triangle_count; n++) {
+		const struct triangle *t = &s_triangles[n]; const struct V3D71_CLIP_WINDOW *w = &s_states[t->state].window; const struct corner *c = t->c;
+		const float x0 = MOST(fminf(fminf(c[0].sx, c[1].sx), c[2].sx) / 64, (float)w->clip_window_left_pixel_coordinate), y0 = MOST(fminf(fminf(c[0].sy, c[1].sy), c[2].sy) / 64, (float)w->clip_window_bottom_pixel_coordinate);
+		const float x1 = LEAST(fmaxf(fmaxf(c[0].sx, c[1].sx), c[2].sx) / 64, (float)(w->clip_window_left_pixel_coordinate + w->clip_window_width_in_pixels)), y1 = LEAST(fmaxf(fmaxf(c[0].sy, c[1].sy), c[2].sy) / 64, (float)(w->clip_window_bottom_pixel_coordinate + w->clip_window_height_in_pixels));
+		triangles[t->state]++;
+		if (x0 < x1 && y0 < y1 && s_frame[2] != 0 && s_frame[3] != 0) sorted[t->state] += ((uint64_t)ceilf(x1 / (float)s_frame[2]) - (uint64_t)(x0 / (float)s_frame[2])) * ((uint64_t)ceilf(y1 / (float)s_frame[3]) - (uint64_t)(y0 / (float)s_frame[3]));
+	}
+	for (uint32_t k = 0; k < s_state_count; k++) {
+		const struct paint *p = &s_paints[k]; const struct V3D71_CLIP_WINDOW *w = &s_states[k].window;
+		all.pixels += p->pixels; all.squares += p->squares; all.tiles += p->tiles; all.steps += p->steps; all.vertices += p->vertices; sum[0] += sorted[k]; sum[1] += triangles[k];
+		if (how > 1) fprintf(stderr, "softpaint %u: record %x, window %u %u %u %u, %u vertices, %llu triangles in %llu tiles; %llu pixels, %llu squares, %llu tiles, %llu steps\n", k, s_states[k].record, w->clip_window_left_pixel_coordinate,
+			w->clip_window_bottom_pixel_coordinate, w->clip_window_left_pixel_coordinate + w->clip_window_width_in_pixels, w->clip_window_bottom_pixel_coordinate + w->clip_window_height_in_pixels, p->vertices, triangles[k], sorted[k], p->pixels, p->squares, p->tiles, p->steps);
+	}
+	fprintf(stderr, "softpaints: a frame of %u x %u in tiles of %u x %u, %u draws, %u vertices, %llu triangles in %llu tiles; %llu pixels, %llu squares, %llu tiles, %llu steps\n", s_frame[0], s_frame[1], s_frame[2], s_frame[3], s_state_count, all.vertices,
+		sum[1], sum[0], all.pixels, all.squares, all.tiles, all.steps);
+	free(sorted); free(triangles);
 }
 uint32_t (*softgpu_between)(const struct BroadcomV3D71Draw *draw);
 /* The first byte of each tile's list, by the rectangles around the triangles: a V3D sorts more finely, and puts none where none is */
@@ -1332,6 +1400,7 @@ bool softgpu_draw(const struct BroadcomV3D71Draw *d, char *why, size_t room)
 	const bool good = ended(did && (end == 0 || render(d->renderStart, end)), why, room);
 	if (s_reads != NULL) tell_reads();
 	s_reads = NULL;
+	if (getenv("V3DSOFTPAINTS") != NULL) tell_paints(atoi(getenv("V3DSOFTPAINTS")));
 	return good;
 }
 bool softgpu_compute(const uint32_t cfg[7], char *why, size_t room)

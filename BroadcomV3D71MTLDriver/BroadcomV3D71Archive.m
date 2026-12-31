@@ -105,6 +105,12 @@ static BOOL soundProgram(const struct v3dc_program *program, uint32_t samplers, 
         case V3DC_TEXTURE_LEVELS: case V3DC_TEXTURE_SAMPLES:
             right = u.buffer < 32;
             break;
+        case V3DC_TEXTURE_STEP:
+            right = u.buffer < 32 && u.value < 3;
+            break;
+        case V3DC_HANDED_STEP:
+            right = !kernel && u.buffer < 32 && (u.value & 255) < 2 && u.value >> 8 < V3DC_NEAREST;
+            break;
         case V3DC_SAMPLER:
             right = u.buffer < samplers;
             break;
@@ -129,6 +135,8 @@ static BOOL soundProgram(const struct v3dc_program *program, uint32_t samplers, 
             right = u.buffer <= V3DC_MESH_SLOTS;
             break;
         case V3DC_TEXTURE_TABLE: // no program for these is kept yet: the plug-in makes no rows (V3DC_TEXTURE_ROWS)
+            break;
+        case V3DC_KNOWN_WORD: // the number that belongs there is put in before anybody asks (putIn() in BroadcomV3D71Compiler.m)
             break;
         }
         if (!right) {
@@ -263,7 +271,7 @@ struct ArchiveHead {
     char magic[8];
     uint32_t form;                 // kForm
     uint32_t version;              // V3DC_VERSION
-    uint8_t compiler[16];          // which build made the programs
+    uint8_t compiler[16];          // which making of programs these are (struct v3dc_made)
     uint32_t count;                // of the table
     uint32_t nothing;              // 0
     uint64_t bytes;                // of the whole file
@@ -311,7 +319,7 @@ static NSString *nameOfBytes(const uint8_t bytes[CC_SHA256_DIGEST_LENGTH])
     return [[NSString alloc] initWithBytes:digits length:sizeof(digits) encoding:NSASCIIStringEncoding];
 }
 
-/// What writeOf() made, taken apart. Nil: these bytes are not that. `ofOthers`: they are, but by another build of the compiler, and hold nothing for this one.
+/// What writeOf() made, taken apart. Nil: these bytes are not that. `ofOthers`: they are, but by a compiler that makes other programs, and hold nothing for this one.
 static NSMutableDictionary<NSString *, NSData *> *programsIn(NSData *file, BOOL *ofOthers)
 {
     struct ArchiveHead head;
@@ -327,8 +335,7 @@ static NSMutableDictionary<NSString *, NSData *> *programsIn(NSData *file, BOOL 
         return nil;
     }
     NSMutableDictionary<NSString *, NSData *> *programs = [NSMutableDictionary dictionary];
-    NSData *compiler = BroadcomV3D71CompilerDigest();
-    *ofOthers = head.version != V3DC_VERSION || compiler.length != sizeof(head.compiler) || memcmp(head.compiler, compiler.bytes, sizeof(head.compiler)) != 0;
+    *ofOthers = !BroadcomV3D71ReadsMaking(head.version, head.compiler);
     size_t next = sizeof(head) + head.count * sizeof(struct ArchiveEntry);
     uint8_t last[CC_SHA256_DIGEST_LENGTH];
     for (uint32_t i = 0; i < head.count; i++) {
@@ -367,7 +374,7 @@ static NSData *writeOf(NSDictionary<NSString *, NSData *> *programs)
     uint8_t *all = file.mutableBytes;
     struct ArchiveHead head = {.form = kForm, .version = V3DC_VERSION, .count = (uint32_t)names.count, .bytes = bytes};
     memcpy(head.magic, kMagic, sizeof(kMagic));
-    NSData *compiler = BroadcomV3D71CompilerDigest();
+    NSData *compiler = BroadcomV3D71Making();
     memcpy(head.compiler, compiler.bytes, MIN(compiler.length, sizeof(head.compiler)));
     size_t next = sizeof(head) + names.count * sizeof(struct ArchiveEntry), i = 0;
     for (NSString *name in names) {
@@ -518,12 +525,21 @@ static BOOL refuse(NSError **error, MTLBinaryArchiveError code, NSString *why)
     return [_programs bytesOf:name];
 }
 
+/// Under the programs' lock. Of a list of kinds what both have: the archive's own may name kinds that this process has never met
+static void addPrograms(NSMutableDictionary<NSString *, NSData *> *to, NSDictionary<NSString *, NSData *> *more)
+{
+    for (NSString *name in more) {
+        NSData *const there = to[name], *const one = more[name];
+        to[name] = there != nil && BroadcomV3D71IsKinds(there) && BroadcomV3D71IsKinds(one) ? BroadcomV3D71JoinedKinds(one, there) : one;
+    }
+}
+
 /// Takes what a pipeline was made with, and what was compiled for its draws before
 - (void)take:(BroadcomV3D71Looking *)looking
 {
     NSMutableDictionary<NSString *, NSData *> *all = [looking->taken mutableCopy];
     for (NSString *pipeline in looking->pipelines) {
-        [all addEntriesFromDictionary:BroadcomV3D71ProgramsOf(pipeline, looking->archives)];
+        addPrograms(all, BroadcomV3D71ProgramsOf(pipeline, looking->archives));
     }
     NSMutableArray<BroadcomV3D71ArchivedPrograms *> *others = [NSMutableArray array];
     for (id archive in looking->archives) {
@@ -532,7 +548,7 @@ static BOOL refuse(NSError **error, MTLBinaryArchiveError code, NSString *why)
         }
     }
     os_unfair_lock_lock(&_programs->lock);
-    [_programs->byName addEntriesFromDictionary:all];
+    addPrograms(_programs->byName, all);
     os_unfair_lock_unlock(&_programs->lock);
     os_unfair_lock_lock(&_lock);
     for (NSString *pipeline in looking->pipelines) {
@@ -653,10 +669,10 @@ static void makeNow(BroadcomV3D71ComputePipelineState *state, MTLSize size, NSAr
     os_unfair_lock_unlock(&_lock);
     NSMutableDictionary<NSString *, NSData *> *more = [NSMutableDictionary dictionary];
     for (NSString *pipeline in pipelines) { // what their draws and dispatches had compiled since they were added
-        [more addEntriesFromDictionary:BroadcomV3D71ProgramsOf(pipeline, pipelines[pipeline])];
+        addPrograms(more, BroadcomV3D71ProgramsOf(pipeline, pipelines[pipeline]));
     }
     os_unfair_lock_lock(&_programs->lock);
-    [_programs->byName addEntriesFromDictionary:more];
+    addPrograms(_programs->byName, more);
     NSDictionary<NSString *, NSData *> *all = [_programs->byName copy];
     os_unfair_lock_unlock(&_programs->lock);
     if (!url.isFileURL) {
@@ -665,8 +681,8 @@ static void makeNow(BroadcomV3D71ComputePipelineState *state, MTLSize size, NSAr
     if (all.count == 0) {
         return refuse(error, MTLBinaryArchiveErrorCompilationFailure, @"There is nothing in the archive to write.");
     }
-    if (BroadcomV3D71CompilerDigest() == nil) {
-        return refuse(error, MTLBinaryArchiveErrorInternalError, @"The driver's compiler has no number of its own, by which its programs would be found again.");
+    if (BroadcomV3D71Making() == nil) {
+        return refuse(error, MTLBinaryArchiveErrorInternalError, @"The driver's compiler does not say which it is, by which its programs would be found again.");
     }
     struct stat is;
     if (_othersFile != 0 && stat(url.fileSystemRepresentation, &is) == 0 && is.st_dev == _othersDisk && is.st_ino == _othersFile) {

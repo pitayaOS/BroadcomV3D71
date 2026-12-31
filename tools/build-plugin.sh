@@ -41,6 +41,7 @@ xcrun clang "${flags[@]}" -framework Foundation -framework Metal -IBroadcomV3D71
 xcrun clang "${flags[@]}" -framework Foundation -framework Metal -IBroadcomV3D71 -o build/fuzz tools/fuzz.m
 xcrun clang "${flags[@]}" -framework Foundation -framework Metal -IBroadcomV3D71 -o build/library tools/library.m
 xcrun clang "${flags[@]}" -framework Foundation -framework Metal -IBroadcomV3D71 -o build/given tools/given.m
+bash tools/fillonpi.sh build # build/pi/fillonpi, a program for a Pi's macOS, beside the desktop: whether a function gets every byte of a surface that the GPU has copied. (And build/fillonpi for a Mac)
 # with tools/linked.metal in the same library: its visible function is linked to scene_linked's pipeline
 if [ -n "$metal" ]; then "$metal" -mmacosx-version-min=26.0 -o build/scenes.metallib tools/scenes.metal tools/stages.metal tools/linked.metal
 else xcrun metal -mmacosx-version-min=26.0 -o build/scenes.metallib tools/scenes.metal tools/stages.metal tools/linked.metal; fi
@@ -67,6 +68,9 @@ if [ -f build/compiler/libBroadcomV3D71Compiler.dylib ]; then
     grep -q "Unicode, Inc" "$notes" || { echo "build-plugin.sh: no notice at the head of $llvm/lib/Support/ConvertUTF.cpp" >&2; exit 1; }
     grep -q "Yann Collet" "$notes" || { echo "build-plugin.sh: no notice at the head of $llvm/lib/Support/xxhash.cpp" >&2; exit 1; }
     codesign --force --sign - "$out/Contents/Frameworks/libBroadcomV3D71Compiler.dylib" 2>&1 | sed 's/^/  /'
+    # With a compiler of other sources the plug-in draws nothing at all, and a test that compares pictures finds them alike, as all are empty
+    xcrun clang -O1 -Wall -Wextra -Werror -arch arm64 -mmacosx-version-min=26.5 -Icompiler -o build/fits tools/fits.c
+    build/fits "$out/Contents/Frameworks/libBroadcomV3D71Compiler.dylib" || { echo "build-plugin.sh: build/compiler is not of these sources: run tools/compiler.sh" >&2; exit 1; }
 else
     echo "build-plugin.sh: no compiler in the bundle: run tools/compiler.sh for one" >&2
 fi

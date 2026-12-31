@@ -10,7 +10,7 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { V3DC_VERSION = 60, V3DC_ATTRIBUTES = 16, V3DC_PLACES = 31, V3DC_FLAG_WORDS = 3, V3DC_SAMPLERS = 16, V3DC_OWN_SAMPLERS = 8, V3DC_KNOWN = 16, V3DC_KNOWN_GROUPS = 255, V3DC_KEYS = 16, V3DC_USED_WORDS = 8,
+enum { V3DC_VERSION = 61, V3DC_ATTRIBUTES = 16, V3DC_PLACES = 31, V3DC_FLAG_WORDS = 3, V3DC_SAMPLERS = 16, V3DC_OWN_SAMPLERS = 8, V3DC_KNOWN = 16, V3DC_KNOWN_GROUPS = 255, V3DC_KEYS = 16, V3DC_USED_WORDS = 8,
        V3DC_STEPS = 96, V3DC_LOOKUPS = 24 };
 
 /* A texture that a function writes, in a number: its MTLPixelFormat, and in what order a view gives its channels, by the four MTLTextureSwizzle
@@ -66,6 +66,13 @@ enum v3dc_uniform_kind {
 					 * with V3DC_TEXTURE_ROWS */
 	V3DC_ROWS_ADDRESS, V3DC_ROWS_BYTES, /* of texture `buffer`, one of v3dc_kernel.rows: the address of its first pixel, and the bytes from a row to the next */
 	V3DC_NOWHERE,                   /* the address of 16 bytes that a kernel with v3dc_kernel.rows may write, for pixels outside of the texture. Nobody reads them */
+	V3DC_TEXTURE_STEP,              /* 1/512 of a pixel of the stage's texture `buffer`, as a place from 0 to 1 counts it: 1 / (512 * its width) for `value` 0, its height 1, its depth 2, a
+					 * float. Of its level 0 (a view: its first level); 0 without a texture. See v3dc_mixing.unit */
+	V3DC_HANDED_STEP,               /* only in vertex programs: the same of texture `buffer` of the FRAGMENT function, for axis `value` & 255, if its sampler `value` >> 8 (from V3DC_SAMPLERS on the
+					 * function's own) has two linear filters and the usual way and the texture unit mixes the texture's pixels: 1/512 for a sampler that counts in pixels; else
+					 * 0. See v3dc_pipeline.carried */
+	V3DC_KNOWN_WORD,                /* only in fragment programs: a float of the contents that the program was made for, the word with the bit `value` in v3dc_used; with the other sign if
+					 * `buffer` is 1. See v3dc_options.fragment_moves */
 };
 /* What a draw of meshes has in memory (compiler/mesh.c). Grids: for each object threadgroup how many mesh threadgroups it wants along x, y, z, and a word
  * of nothing. Records: for each mesh threadgroup the number of its object threadgroup, and its own number in that one's grid. Payloads: for each object
@@ -84,7 +91,7 @@ enum { V3DC_LEAST_LEVEL, V3DC_GREATEST_LEVEL, V3DC_LEVEL_BIAS };
  *   draws      16-25 layers, viewports, views, stencil, 32 the alpha test, 48-79 patches and unshared vertices.
  *              Kept free for what is to come: 26-31 a picture drawn in parts, 33-39 functions of tiles
  *   compiler   its own, which copy_program() makes other kinds of: 80 V3DC_PATCH_INDICES, 81 V3DC_TEXTURE_TABLE, 84-87 V3DC_MESH_ADDRESS, from 128 on
- *              V3DC_SAMPLER_LEVEL
+ *              V3DC_SAMPLER_LEVEL, 256-351 V3DC_TEXTURE_STEP, 1024-1535 V3DC_KNOWN_WORD, 4096-8191 V3DC_HANDED_STEP
  * Words of V3DC_PARAMETER of a vertex function's programs: the layer that is drawn for now and how many the pass has (v3dc_options.layers),
  * and the viewport and how many are set (.viewports) */
 enum { V3DC_LAYER_WORD = 16, V3DC_LAYERS_WORD, V3DC_VIEWPORT_WORD, V3DC_VIEWPORTS_WORD,
@@ -158,7 +165,9 @@ struct v3dc_mixing {
 					 * others. (The function's own samplers the compiler knows.) */
 	uint32_t ways;                  /* enum v3dc_way of the same samplers, two bits each from the lowest on */
 	uint32_t unit;                  /* of `textures`, those whose usual mix is the texture unit's: of them the program does the other ways alone. The
-					 * cubic way is for these, since Apple's GPUs mix 32-bit floats linearly for such a sampler, too */
+					 * cubic way is for these, since Apple's GPUs mix 32-bit floats linearly for such a sampler, too. And where a sampler with two linear
+					 * filters asks for the usual mix, the program puts the place to the nearest 1/256 of a pixel, which the unit would cut (place_nearest() in
+					 * mixing.c): a user asks for that where a pixel beside may be so large that 1/256 of it is seen, of 16-bit floats */
 	uint32_t to_one, to_either_one; /* of these, those whose numbers are from 0 to 1, and from -1 to 1: what the cubic way gives stays in there */
 	uint32_t must;                  /* 1: a sample is done in another way than the usual, so a program without this gives another picture. (0: the
 					 * nearest pixels, which are better than nothing) */
@@ -329,7 +338,7 @@ struct v3dc_pipeline {
 		uint8_t units[32];              /* k where the numbers of texture k come back as wide as its format is, 0xff elsewhere */
 		uint32_t met[32];               /* the samplers that texture k is sampled with for floats, and not to compare: a bit for each number, the
 						 * function's own from V3DC_SAMPLERS on */
-		uint32_t mixed;                 /* v3dc_mixing.textures of what the programs were made for */
+		uint32_t mixed;                 /* v3dc_mixing.textures of what the programs were made for, but for those that only have their places put right */
 		uint32_t table_first, table_count; /* the places that have rows (V3DC_TEXTURE_TABLE) and are in none of the masks */
 	} vertex_textures, fragment_textures;
 	uint32_t render_targets;                        /* the colour attachments written */
@@ -377,6 +386,25 @@ struct v3dc_pipeline {
 	struct v3dc_used {
 		uint32_t words[V3DC_USED_WORDS];
 	} fragment_used, vertex_used;
+	/* Of a program made with V3DC_LATE or V3DC_EXACTLY: the words of `fragment_used` of which the lower two bytes count, and those of which the upper two do. The other half of such a word may
+	 * hold what nobody has written: numbers of 16 bits lie in a buffer with gaps between them */
+	uint32_t fragment_lower[V3DC_USED_WORDS], fragment_upper[V3DC_USED_WORDS];
+	uint32_t fragment_way;          /* how the fragment program was made of its function, for v3dc_options.fragment_way */
+	/* The fragment function's textures for which the vertex program puts all places to the nearest 1/256 of a pixel (V3DC_HANDED_STEP): of these no program is needed that does it itself
+	 * (v3dc_mixing.unit) */
+	uint32_t carried;
+	/* Which pixels the fragment function gives up hangs on nothing that moves (compiler/still.c): on words at known places of its buffers, and on pixels of `textures`, a bit for each, all looked up at the
+	 * same two numbers from the vertices as they come, `place`: across and down, by their numbers as V3DC_STEP_HANDED has them. As long as those are what they were the same pixels are given up, each by what
+	 * its square of 2 x 2 has. `told` false: it gives none up, or it is not known */
+	struct v3dc_still {
+		uint32_t textures;
+		uint8_t place[2];
+		bool told;
+		uint8_t nothing;
+	} fragment_still;
+	/* Of v3dc_options.fragment_moves the words that the program takes from its uniforms (V3DC_KNOWN_WORD): it is right for whatever number is there, and for the rest of the contents that it was made
+	 * for. They are among fragment_used as well */
+	struct v3dc_used fragment_moves;
 };
 
 /* What the fragment program has to know of the colour attachments beyond their number, a bit for each in the masks. Bytes and
@@ -539,7 +567,70 @@ struct v3dc_options {
 		uint32_t count;
 	} known[V3DC_KNOWN];
 	uint32_t known_count;
+	uint32_t fragment_way;          /* with V3DC_LATE: v3dc_pipeline.fragment_way of the program whose place this one is to take */
+	/* Words of the fragment function's known contents, by their bits in v3dc_used, that hold a number which may be another one the next time: the program is not made for the number, but takes it from
+	 * its uniforms (compiler/moving.c). It is right for each. If it is, word for word, also the program that is made with the number in it, whoever has that one may put this one in its place, for every
+	 * number that v3dc_moves() allows. Not together with V3DC_LATE or V3DC_EXACTLY */
+	struct v3dc_used fragment_moves;
 };
+/* Whether a word is a number in whose place another one may be put: a float of ordinary size that is none of the small ones that the GPU's instructions have in themselves, and that is not exactly a float of
+ * 16 bits: nothing else that the compiler asks of a number tells one of these from another */
+static inline bool
+v3dc_moves(uint32_t word)
+{
+	const uint32_t size = word & 0x7fffffff;
+	return size >= 0x37800000 && size < 0x47800000 && (word & 0xfff) != 0; /* from 2^-16 up to 65,536 */
+}
+/* The word of the fragment function's known contents that has that bit in v3dc_used. False: there is none, or it is no whole one */
+static inline bool
+v3dc_word_of(const struct v3dc_known *known, uint32_t count, uint32_t bit, uint32_t *word)
+{
+	uint32_t first = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		const uint32_t words = (known[i].count + 3) / 4;
+		if (!known[i].fragment)
+			continue;
+		if (bit - first < words) { /* (never below: the pieces before it had less) */
+			if (4 * (bit - first) + 4 > known[i].count)
+				return false;
+			for (uint32_t k = 0; k < 4; k++)
+				((uint8_t *)word)[k] = ((const uint8_t *)known[i].bytes)[4 * (uint64_t)(bit - first) + k];
+			return true;
+		}
+		first += words;
+	}
+	return false;
+}
+/* The numbers of these contents put into the uniforms of a fragment program that leaves them open: from then on it is the very program that is made for these contents. False, and nothing is changed: it is not.
+ * It has something open that it does not say (`moves`), or a number is none that moves. Or it is among the program's other numbers: of the two the compiler would have made one */
+static inline bool
+v3dc_put_in(struct v3dc_uniform *uniforms, uint32_t count, const struct v3dc_used *moves, const struct v3dc_known *known, uint32_t known_count)
+{
+	for (int turn = 0; turn < 2; turn++) {
+		for (uint32_t bit = 0; bit < 32 * V3DC_USED_WORDS; bit++) {
+			uint32_t word, other;
+			if ((moves->words[bit / 32] >> bit % 32 & 1) == 0)
+				continue;
+			if (!v3dc_word_of(known, known_count, bit, &word) || !v3dc_moves(word))
+				return false;
+			for (uint32_t k = bit + 1; k < 32 * V3DC_USED_WORDS && turn == 0; k++)
+				if ((moves->words[k / 32] >> k % 32 & 1) != 0 && v3dc_word_of(known, known_count, k, &other) && ((word ^ other) & 0x7fffffff) == 0)
+					return false;
+			for (uint32_t i = 0; i < count; i++) {
+				if (turn == 0 && uniforms[i].kind == V3DC_CONSTANT && ((uniforms[i].value ^ word) & 0x7fffffff) == 0)
+					return false;
+				if (turn != 0 && uniforms[i].kind == V3DC_KNOWN_WORD && uniforms[i].value == bit)
+					uniforms[i] = (struct v3dc_uniform){ .kind = V3DC_CONSTANT, .value = word ^ (uniforms[i].buffer != 0 ? 0x80000000 : 0) };
+			}
+		}
+		for (uint32_t i = 0; i < count && turn == 0; i++) {
+			const uint32_t bit = uniforms[i].value;
+			if (uniforms[i].kind == V3DC_KNOWN_WORD && (uniforms[i].buffer > 1 || bit >= 32 * V3DC_USED_WORDS || (moves->words[bit / 32] >> bit % 32 & 1) == 0))
+				return false;
+		}
+	}
+	return true;
+}
 
 /* What of its buffers decides which way a function goes: the places, fixed ones, of what its branches depend on.
  * With these known a large function is often a small one, and a user may compile it for each set of contents it meets
@@ -603,6 +694,11 @@ enum {
 					 * sums, products and comparisons are worked out beforehand: logarithms, powers of two and quotients the GPU rounds in its own way. If the program
 					 * without known numbers comes out the same with this bit and without, one with them gives the same colours to the last bit. (But for the sign and
 					 * the digits of what is no number, so it is not for targets of floats; and a function that takes a calculated float's bits gets none) */
+	V3DC_LATE = 1 << 29,            /* v3dc_options alone, and for the same end: the fragment function goes the very way of the program that v3dc_options.fragment_way is of, fast or not, until how
+					 * each number is calculated is settled. Only then the known ones are put in, and no more is worked out beforehand than with V3DC_EXACTLY. So one with
+					 * them differs from one without in nothing but that, also where fast arithmetic has changed the function. The same limits: targets of floats, and a
+					 * calculated float's bits. Without known numbers it is to be that very program, which whoever takes one with them has to see for himself */
+	V3DC_ENDS_AS_WRITTEN = 1 << 30, /* a fragment program runs to its end also when it has given up all of its pixels (v3d_nir_end_early()): only to compare */
 	V3DC_ON_ANY_CHIP = 1 << 19,     /* V3DC_READS_ON and V3DC_WRITES_ON also for chips that have not shown it: tools/vectors.m asks them */
 };
 
@@ -756,3 +852,30 @@ V3DC_SHOWN uint32_t v3dc_most_threads(const void *bitcode, size_t bytes);
  * or is an object function. `most_groups`: [[max_total_threadgroups_per_mesh_grid]], of an object function; 0: it does not say. False: it is of neither kind */
 V3DC_SHOWN bool v3dc_mesh_says(const void *bitcode, size_t bytes, struct v3dc_mesh *mesh, uint32_t *most_groups);
 V3DC_SHOWN uint32_t v3dc_patches(const void *bitcode, size_t bytes, uint32_t *points);
+
+/* What the library says of itself, in a section of its own (__TEXT,__v3dmade), so that whoever has its file knows it without loading it. tools/made.py writes it.
+ * Kept programs have the `making` in their names: sources of the compiler that make the same programs have the same one, whoever built them, where, and with which profile (compiler/made.txt). */
+#define V3DC_MADE_MAGIC "V3Dmade"
+enum { V3DC_BEFORE = 4 };
+struct v3dc_made {
+	char magic[8];                  /* V3DC_MADE_MAGIC */
+	uint8_t making[16];
+	uint8_t sources[16];            /* which sources these are: functions as read, and what the compiler refuses, hold for these alone */
+	char profile[24];               /* the name of the profile that it was built with (tools/profile.sh); empty: none */
+	uint32_t before_count;
+	uint32_t sizes;                 /* V3DC_SIZES; 0: it does not say */
+	struct v3dc_before {            /* makings before this one whose programs are the same, but for those that the rule names */
+		uint8_t making[16];
+		uint32_t rule, nothing; /* enum v3dc_rule */
+	} before[V3DC_BEFORE];
+};
+/* How long the structures are that go to and fro. They get longer at their ends while V3DC_VERSION stays: a user that was built with others must not ask this library, which would give it less than it reads */
+#define V3DC_SIZES ((uint32_t)((((sizeof(struct v3dc_pipeline) * 8191 + sizeof(struct v3dc_options)) * 8191 + sizeof(struct v3dc_kernel)) * 8191 + sizeof(struct v3dc_kernel_options)) * 8191 + sizeof(struct v3dc_keys)))
+/* Which programs of an earlier making may come out otherwise. DROPS: fragment programs that give up pixels (setmsf in their code) */
+enum v3dc_rule { V3DC_RULE_DROPS = 1 };
+/* Kinds of the GPU that get the same programs have one number: nothing that is compiled goes by which of V3D 7.1.7 and 7.1.10 it is (tools/given.sh makes and compares both) */
+static inline uint32_t
+v3dc_chip(uint32_t gpu_patch)
+{
+	return gpu_patch == 7 ? 10 : gpu_patch;
+}

@@ -448,6 +448,13 @@ static const char *const kNames[] = {"exact", "corners", "beside", "order", "rep
             // (not what is over the same memory as the picture)
             NSMutableArray *reads = [made mutableCopy];
             [reads addObject:levels];
+            if (in(8)) { // cleared by a pass of its own before, as Core Animation has it with the glass's picture: another may come between the two
+                [[buffer renderCommandEncoderWithDescriptor:[self passInto:t load:MTLLoadActionClear]] endEncoding];
+                says(@" (emptied before)");
+                if (in(2)) {
+                    [self take:in(4) ? t : pattern into:small[3] level:0 kind:kExact at:(struct Part){0.2f, 0.3f, 0.4f, 0.4f} on:buffer];
+                }
+            }
             if (parallel) {
                 id<MTLParallelRenderCommandEncoder> both = [buffer parallelRenderCommandEncoderWithDescriptor:p];
                 id<MTLRenderCommandEncoder> a = [both renderCommandEncoder], b = [both renderCommandEncoder];
@@ -593,6 +600,25 @@ static void counts(uint64_t to[8])
     }
 }
 
+/// What was spared (BroadcomV3D71TogetherSpares): 1: passes that only clear and were not run, as the next began with their colour; 3: copies that stayed as they were for passes that wait, while something was drawn over
+/// their textures
+static uint64_t spares(int which)
+{
+    static void (*tell)(uint64_t *);
+    for (uint32_t i = 0; tell == NULL && i < _dyld_image_count(); i++) {
+        if (strstr(_dyld_get_image_name(i), "BroadcomV3D71MTLDriver") != NULL) {
+            void *image = dlopen(_dyld_get_image_name(i), RTLD_NOLOAD | RTLD_LAZY);
+            tell = (void (*)(uint64_t *))dlsym(image, "BroadcomV3D71TogetherSpares");
+        }
+    }
+    uint64_t all[32] = {0};
+    if (tell != NULL) {
+        tell(all);
+    }
+    return all[which];
+}
+static uint64_t clearsLeft(void) { return spares(1); }
+
 #include "once-cases.h"
 
 int main(int argc, char **argv)
@@ -641,7 +667,7 @@ int main(int argc, char **argv)
         }
         uint64_t told[8];
         counts(told);
-        fprintf(stderr, "once: %d command buffers; %llu passes drawn with the one before, %llu times some tiles early, %llu copies set aside, %llu could not wait, %llu copies not stored, %llu tiles made by the GPU later\n", many, told[0], told[1], told[3], told[4], told[5], told[6]);
+        fprintf(stderr, "once: %d command buffers; %llu passes drawn with the one before, %llu times some tiles early, %llu copies set aside, %llu could not wait, %llu copies not stored, %llu tiles made by the GPU later, %llu passes that only clear not run\n", many, told[0], told[1], told[3], told[4], told[5], told[6], clearsLeft());
         fclose(out);
         return 0;
     }

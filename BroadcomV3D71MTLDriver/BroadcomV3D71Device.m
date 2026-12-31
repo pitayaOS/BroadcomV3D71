@@ -9,7 +9,9 @@
 #import <dlfcn.h>
 #import <ptrauth.h>
 #import <os/lock.h>
+#import "BroadcomV3D71Again.h"
 #import "BroadcomV3D71Archive.h"
+#import "BroadcomV3D71Pace.h"
 #import "BroadcomV3D71Compiler.h"
 #import "BroadcomV3D71ResidencySet.h"
 #import "BroadcomV3D71Compute.h"
@@ -21,9 +23,11 @@
 #import "BroadcomV3D71CommandQueue.h"
 #import "BroadcomV3D71Counters.h"
 #import "BroadcomV3D71Heap.h"
+#import "BroadcomV3D71Lines.h"
 #import "BroadcomV3D71Mesh.h"
 #import "BroadcomV3D71States.h"
 #import "BroadcomV3D71Texture.h"
+#import "BroadcomV3D71Told.h"
 #import "BroadcomV3D71TileFunctions.h"
 #import "BroadcomV3D71FunctionTables.h"
 #import <stdatomic.h>
@@ -32,11 +36,11 @@
 #import <os/log.h>
 #import <sys/sysctl.h>
 
-/// What the plug-in says of itself in the log; the kext says the same number (BroadcomV3D71Accelerator.cpp). The commit is known where tools/build-plugin.sh found one
+/// What the plug-in says of itself in the log; the kext says its own (BroadcomV3D71Accelerator.cpp), which is lower where only the plug-in is new. The commit is known where tools/build-plugin.sh found one
 #ifdef BROADCOMV3D71_COMMIT
-#define kVersion @"63 (" BROADCOMV3D71_COMMIT ")"
+#define kVersion @"64 (" BROADCOMV3D71_COMMIT ")"
 #else
-#define kVersion @"63"
+#define kVersion @"64"
 #endif
 
 /// Metal's numbers for a set of limits and GPU families. 10000 is the smallest of the Mac's: families Common1, Common2 and Mac1.
@@ -112,33 +116,122 @@ BOOL BroadcomV3D71IsOn(const char *variable, const char *argument)
     BroadcomV3D71AnswerMissing(self);
 }
 
+static NSString *dueNow(NSString *text);
+
+/// Where there is no device to say it
+static void sayWithoutDevice(NSString *text)
+{
+    text = dueNow(text);
+    if (text != nil) {
+        os_log_error(OS_LOG_DEFAULT, "BroadcomV3D71Device: %{public}@", text);
+    }
+}
+
+/// Whether what kept a program from the GPU may pass: the kernel had no memory for it, say. What the kext or a sandbox refuses it refuses each time
+static BOOL mayPass(kern_return_t result)
+{
+    switch (result) {
+    case kIOReturnNoMemory:
+    case kIOReturnNoResources:
+    case kIOReturnVMError:
+    case kIOReturnBusy:
+    case kIOReturnNotReady:
+    case kIOReturnTimeout:
+    case KERN_RESOURCE_SHORTAGE:
+    case KERN_NO_SPACE:
+    case MACH_SEND_NO_BUFFER:
+        return YES;
+    default:
+        return NO;
+    }
+}
+
+/// The program's connection to the kext, and what that says of the GPU. IO_OBJECT_NULL: there is none, by `why`
+static io_connect_t openKext(io_registry_entry_t port, struct BroadcomV3D71Info *info, kern_return_t *why)
+{
+    io_connect_t connection = IO_OBJECT_NULL;
+    *why = IOServiceOpen(port, mach_task_self(), 0, &connection);
+    if (*why != KERN_SUCCESS) {
+        sayWithoutDevice([NSString stringWithFormat:@"the kext's service does not open: 0x%x", *why]);
+    } else {
+        size_t size = sizeof(*info);
+        *why = IOConnectCallStructMethod(connection, kBroadcomV3D71GetInfo, NULL, 0, info, &size);
+        // a kext of version 3 has no kBroadcomV3D71Sync: what is drawn into a program's own memory is then not sure to be seen
+        if (*why == KERN_SUCCESS && size == sizeof(*info) && info->interfaceVersion >= 3 && info->interfaceVersion <= kBroadcomV3D71InterfaceVersion) {
+            BroadcomV3D71WentWell(kBroadcomV3D71FailedOpening);
+            return connection;
+        }
+        sayWithoutDevice([NSString stringWithFormat:@"the kext does not answer as version 3 to %d: 0x%x, %zu bytes, version %u", kBroadcomV3D71InterfaceVersion, *why, size, info->interfaceVersion]);
+        IOServiceClose(connection);
+    }
+    if (mayPass(*why)) {
+        BroadcomV3D71Failed(kBroadcomV3D71FailedOpening);
+    }
+    return IO_OBJECT_NULL;
+}
+
+/// The device that Metal did not get when it asked, for a reason that may pass. Metal asks once for each service, and a program without a device then has none until it is opened again. But it takes one that comes later,
+/// by the function that its own go through, hands it out from then on, and tells whoever listens for new devices: so does WindowServer, which waits for one before it draws without a GPU, or ends.
+/// So the kext is asked again: once a second for a minute, and then every ten seconds, until it opens or refuses.
+static void comesLater(Class class, io_registry_entry_t port, uint32_t tries)
+{
+    void (*const add)(id<MTLDevice>) = (void (*)(id<MTLDevice>))dlsym(RTLD_DEFAULT, "MTLAddDevice");
+    if (add == NULL) {
+        return;
+    }
+    IOObjectRetain(port);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (tries < 60 ? 1 : 10) * (int64_t)NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        struct BroadcomV3D71Info info = {0};
+        kern_return_t why;
+        const io_connect_t connection = openKext(port, &info, &why);
+        if (connection != IO_OBJECT_NULL) {
+            id<MTLDevice> const device = [[class alloc] initWithPort:port connection:connection info:&info];
+            BOOL there = device == nil;
+            // Metal has a list to add to once it was asked for its devices, and ends a program that adds one before. (It was, unless somebody makes this class without it)
+            for (id<MTLDevice> other in MTLCopyAllDevices()) {
+                there = there || other.registryID == device.registryID;
+            }
+            if (!there) {
+                add(device);
+            }
+        } else if (mayPass(why)) {
+            comesLater(class, port, tries + 1);
+        }
+        IOObjectRelease(port);
+    });
+}
+
 /// What Metal calls with the kext's service. Nil where the kext does not let the program in, which is so for most programs unless
 /// the boot argument v3dmetal says otherwise.
 - (instancetype)initWithAcceleratorPort:(io_registry_entry_t)port
 {
+    struct BroadcomV3D71Info info = {0};
+    kern_return_t why;
+    io_connect_t connection = openKext(port, &info, &why);
+    // Most programs ask for a device once, so it is waited for: 0.85 s at most
+    for (useconds_t wait = 10000; connection == IO_OBJECT_NULL && mayPass(why) && wait < 1000000; wait *= 4) {
+        usleep(wait);
+        connection = openKext(port, &info, &why);
+    }
+    if (connection == IO_OBJECT_NULL && mayPass(why)) {
+        comesLater(self.class, port, 0);
+    }
+    return [self initWithPort:port connection:connection info:&info];
+}
+
+/// Nil without a connection, too
+- (instancetype)initWithPort:(io_registry_entry_t)port connection:(io_connect_t)connection info:(const struct BroadcomV3D71Info *)given
+{
     // Metal's base class first, whatever comes: its -dealloc cannot take an object that its -init has not seen, and the program
     // ends there (WindowServer too).
-    struct BroadcomV3D71Info info = {0};
+    const struct BroadcomV3D71Info info = *given;
     self = [self initWithInfo:&info];
-    if (self == nil) {
+    if (self == nil || connection == IO_OBJECT_NULL) {
+        if (connection != IO_OBJECT_NULL) {
+            IOServiceClose(connection);
+        }
         return nil;
     }
-    io_connect_t connection = IO_OBJECT_NULL;
-    kern_return_t result = IOServiceOpen(port, mach_task_self(), 0, &connection);
-    if (result != KERN_SUCCESS) {
-        os_log_error(OS_LOG_DEFAULT, "BroadcomV3D71Device: the kext's service does not open: 0x%x", result);
-        return nil;
-    }
-    size_t size = sizeof(info);
-    result = IOConnectCallStructMethod(connection, kBroadcomV3D71GetInfo, NULL, 0, &info, &size);
-    // a kext of version 3 has no kBroadcomV3D71Sync: what is drawn into a program's own memory is then not sure to be seen
-    if (result != KERN_SUCCESS || size != sizeof(info) || info.interfaceVersion < 3 || info.interfaceVersion > kBroadcomV3D71InterfaceVersion) {
-        os_log_error(OS_LOG_DEFAULT, "BroadcomV3D71Device: the kext does not answer as version 3 to %d: 0x%x, %zu bytes, version %u",
-                     kBroadcomV3D71InterfaceVersion, result, size, info.interfaceVersion);
-        IOServiceClose(connection);
-        return nil;
-    }
-    _info = info;
     _connection = connection;
     if ((info.works & kBroadcomV3D71Works) == 0 && !BroadcomV3D71IsWindowServer() && !BroadcomV3D71Pretends(self)) {
         os_log_error(OS_LOG_DEFAULT, "BroadcomV3D71Device: no device: the GPU's self-test FAILED");
@@ -162,6 +255,7 @@ BOOL BroadcomV3D71IsOn(const char *variable, const char *argument)
             fprintf(stderr, "Metal GPU Validation: the driver of this GPU (Broadcom VideoCore VII) checks nothing inside functions\n");
         }
     }
+    BroadcomV3D71HoldCompiler(self);
     [self hearNotices];
     return self;
 }
@@ -204,35 +298,22 @@ BOOL BroadcomV3D71IsOn(const char *variable, const char *argument)
     return &_info;
 }
 
-/// A sentence as it is to be said now, or nil if it was said often enough. A texture that is refused is refused again for the next window, and a
-/// pass in every frame: each line goes to the disk, and holds a serial console for 14 ms. So a program says a sentence the 1st, 2nd, 4th, 8th ...
-/// time. Some have a number that is another each time (an event's value, a size): the first 16 of those that differ in their numbers alone are
-/// each a sentence, and of the others together the 32nd, 64th ... is said.
+uint64_t BroadcomV3D71Second(void)
+{
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / NSEC_PER_SEC;
+}
+
+/// A sentence as it is to be said now, with its number, or nil if it was said often enough: BroadcomV3D71Lines.h. A texture that is refused is refused again for the next window, and a pass in every frame.
 static NSString *dueNow(NSString *text)
 {
-    enum { kDiffer = 16, kKept = 512 };
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-    static NSMutableDictionary<NSString *, NSNumber *> *had; // how often each was to be said, and under a text without its numbers how many differ in them
-    NSArray<NSString *> *parts = [text componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet];
-    NSString *alike = [@"\n" stringByAppendingString:[[parts filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length != 0"]] componentsJoinedByString:@"\n"]];
-    NSUInteger times = 0, differ = 0;
+    static struct BroadcomV3D71Lines lines;
+    const char *bytes = text.UTF8String ?: "";
+    bool others = false;
     os_unfair_lock_lock(&lock);
-    if (had == nil || had.count >= kKept) {
-        had = [NSMutableDictionary dictionary]; // whoever has so many begins anew
-    }
-    times = had[text].unsignedIntegerValue + 1;
-    if (times == 1 && parts.count > 1) {
-        differ = had[alike].unsignedIntegerValue + 1;
-        had[alike] = @(differ);
-    }
-    if (differ <= kDiffer) {
-        had[text] = @(times);
-    }
+    const uint64_t time = BroadcomV3D71LineNow(&lines, bytes, BroadcomV3D71Second(), &others);
     os_unfair_lock_unlock(&lock);
-    if (differ > kDiffer) {
-        return (differ & (differ - 1)) != 0 ? nil : [text stringByAppendingFormat:@" (the %luth with other numbers)", (unsigned long)differ];
-    }
-    return times == 1 ? text : (times & (times - 1)) != 0 ? nil : [text stringByAppendingFormat:@" (time %lu)", (unsigned long)times];
+    return time == 0 ? nil : others ? [text stringByAppendingFormat:@" (the %lluth with other numbers)", time] : time == 1 ? text : [text stringByAppendingFormat:@" (time %llu)", time];
 }
 
 /// What is refused, missing or failed. Who asks for every line gets it: v3dlog=2, and the tools' V3DLOG and V3DDRAWS
@@ -246,6 +327,11 @@ static NSString *dueNow(NSString *text)
     }
 }
 
+- (void)say:(NSString *)text time:(uint64_t)time
+{
+    [self write:time > 1 ? [text stringByAppendingFormat:@" (time %llu)", time] : text toKernel:YES];
+}
+
 - (void)note:(NSString *)text
 {
     const BOOL perf = ([text hasPrefix:@"v3dperf: "] || [text hasPrefix:@"v3dpicture "]) && BroadcomV3D71PerfWay() == 2;
@@ -253,6 +339,36 @@ static NSString *dueNow(NSString *text)
     if (!perf) {
         return;
     }
+    // The call returns when the line is out: 14 ms for each piece with a serial console. A commit tells what it measured, so it must not wait for that: the pictures stood for 100 to 200 ms every
+    // five seconds. Whoever tells slowly on a queue of its own (BroadcomV3D71TellsOn()) may wait, and is not to run ahead of the log.
+    if (BroadcomV3D71OnTellsQueue()) {
+        [self tellKernelWhole:text];
+        return;
+    }
+    enum { kMostWaiting = 1024 };
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    static _Atomic unsigned waiting, leftOut;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("BroadcomV3D71 kernel's log", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    });
+    if (atomic_fetch_add(&waiting, 1) >= kMostWaiting) {
+        atomic_fetch_sub(&waiting, 1);
+        atomic_fetch_add(&leftOut, 1);
+        return;
+    }
+    dispatch_async(queue, ^{
+        const unsigned lost = atomic_exchange(&leftOut, 0);
+        if (lost != 0) {
+            [self tellKernelWhole:[NSString stringWithFormat:@"v3dperf: (%u lines are not here: the kernel's log was too slow for them)", lost]];
+        }
+        [self tellKernelWhole:text];
+        atomic_fetch_sub(&waiting, 1);
+    });
+}
+
+- (void)tellKernelWhole:(NSString *)text
+{
     // The kext takes 200 bytes at once: what is longer goes in pieces, which end between words, and no other thread's between them (tools/kernel-lines.py puts them together)
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     os_unfair_lock_lock(&lock);
@@ -460,11 +576,12 @@ static uint64_t memorySize(void)
     // Not a lower class: whoever needs a texture whose rows are being brought waits for it, 8 to 12 ms instead of 2 with all cores busy (on a Mac)
     dispatch_queue_t queue = dispatch_queue_create("BroadcomV3D71 short memory", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     dispatch_source_t notices = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0, DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, queue);
-    if (notices == nil) {
+    __weak BroadcomV3D71Device *weak = self;
+    if (notices == nil) { // in a minute, perhaps
         [self say:@"macOS does not tell this program when memory is short"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * (int64_t)NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [weak hearNotices]; });
         return;
     }
-    __weak BroadcomV3D71Device *weak = self;
     __weak dispatch_source_t itself = notices; // which has the block
     dispatch_source_set_event_handler(notices, ^{
         dispatch_source_t source = itself;
@@ -500,6 +617,7 @@ static uint64_t memorySize(void)
         const BOOL server = BroadcomV3D71IsWindowServer();
         const NSUInteger had = self.currentAllocatedSize, waited = _pool.bytes;
         [self dropCopiesUnusedFor:critical && !server ? 0 : kSecond];
+        [_surfaces empty];
         server && !critical ? [_pool emptyAsAtRest] : [_pool empty]; // after them: what they had is there now
         const NSUInteger has = self.currentAllocatedSize, waits = _pool.bytes;
         [self note:[NSString stringWithFormat:@"memory is %@: of %lu MB and %lu MB that waited for jobs there are %lu and %lu now", critical ? @"nearly gone" : @"short",
@@ -518,12 +636,14 @@ static uint64_t memorySize(void)
 
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71Memory *memory = [BroadcomV3D71Memory memoryForProgramWithLength:length written:0 device:self];
     return memory == nil ? nil : [[BroadcomV3D71Buffer alloc] initWithDevice:self memory:memory offset:0 length:length options:options heap:nil];
 }
 
 - (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71Memory *memory = [BroadcomV3D71Memory memoryForProgramWithLength:length written:length device:self];
     if (memory == nil) {
         return nil;
@@ -536,6 +656,7 @@ static uint64_t memorySize(void)
 - (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options
                               deallocator:(void (^)(void *, NSUInteger))deallocator
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71Memory *memory = [BroadcomV3D71Memory memoryWithBytes:bytes length:length device:self done:deallocator == nil ? nil : ^{
         deallocator(bytes, length);
     }];
@@ -571,6 +692,7 @@ static uint64_t memorySize(void)
                                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection
                                                              error:(NSError **)error
 {
+    BROADCOMV3D71_OWN_CALL;
     // A copy, as the ones with a handler have: to ask a descriptor for its vertexDescriptor or linkedFunctions gives it empty ones, and it is not
     // equal to what it was. Apple's OpenGL looks its own pipelines up by descriptor, and would make the one that resolves samples anew for each frame.
     return [self renderPipelineWithDescriptor:[descriptor copy] meshes:nil options:options reflection:reflection told:BroadcomV3D71TellsCaller() error:error];
@@ -693,11 +815,13 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
                                                             reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection
                                                                  error:(NSError **)error
 {
+    BROADCOMV3D71_OWN_CALL;
     return [self meshPipelineWithDescriptor:[descriptor copy] options:options reflection:reflection told:BroadcomV3D71TellsCaller() error:error];
 }
 
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor error:(NSError **)error
 {
+    BROADCOMV3D71_OWN_CALL;
     return [self meshPipelineWithDescriptor:[descriptor copy] options:MTLPipelineOptionNone reflection:NULL told:BroadcomV3D71TellsCaller() error:error];
 }
 
@@ -712,6 +836,7 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
 - (void)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor options:(MTLPipelineOption)options
                                completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler
 {
+    BROADCOMV3D71_OWN_CALL;
     descriptor = [descriptor copy];
     const BOOL told = BroadcomV3D71TellsCaller();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -763,6 +888,7 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
                                                           reflection:(MTLAutoreleasedComputePipelineReflection *)reflection
                                                                error:(NSError **)error
 {
+    BROADCOMV3D71_OWN_CALL;
     return [self computePipelineWithDescriptor:[descriptor copy] options:options reflection:reflection told:BroadcomV3D71TellsCaller() error:error]; // (a copy: see there)
 }
 
@@ -839,6 +965,7 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
                                       options:(MTLPipelineOption)options
                             completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler
 {
+    BROADCOMV3D71_OWN_CALL;
     descriptor = [descriptor copy];
     const BOOL told = BroadcomV3D71TellsCaller();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -875,6 +1002,7 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
                                      options:(MTLPipelineOption)options
                            completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler
 {
+    BROADCOMV3D71_OWN_CALL;
     descriptor = [descriptor copy];
     const BOOL told = BroadcomV3D71TellsCaller();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -903,6 +1031,7 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
 /// A buffer that is a surface's memory, held in place as long as the buffer lives
 - (id<MTLBuffer>)newBufferWithIOSurface:(IOSurfaceRef)surface
 {
+    BROADCOMV3D71_OWN_CALL;
     if (surface == NULL) {
         return nil;
     }
@@ -929,6 +1058,7 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
 - (id<MTLTexture>)newTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)descriptor
                                 deallocator:(void (^)(void *, NSUInteger))deallocator
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71Memory *memory = [BroadcomV3D71Memory memoryWithBytes:bytes length:length device:self done:deallocator == nil ? nil : ^{
         deallocator(bytes, length);
     }];
@@ -940,12 +1070,14 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
 - (id<MTLTexture>)newTiledTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)descriptor
                                           offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71Memory *memory = offset < length ? [BroadcomV3D71Memory memoryWithBytes:bytes length:length device:self done:nil] : nil;
     return memory == nil ? nil : [[BroadcomV3D71Texture alloc] initWithDevice:self descriptor:descriptor memory:memory offset:offset bytesPerRow:bytesPerRow limit:length - offset];
 }
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
 {
+    BROADCOMV3D71_OWN_CALL;
     return [[BroadcomV3D71Texture alloc] initWithDevice:self descriptor:descriptor memory:nil offset:0 bytesPerRow:0 limit:0];
 }
 
@@ -956,16 +1088,19 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
 
 - (id<MTLTexture>)newSharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
 {
+    BROADCOMV3D71_OWN_CALL;
     return BroadcomV3D71NewShared(self, descriptor);
 }
 
 - (id<MTLTexture>)newSharedTextureWithHandle:(MTLSharedTextureHandle *)handle
 {
+    BROADCOMV3D71_OWN_CALL;
     return BroadcomV3D71OpenShared(self, handle);
 }
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane
 {
+    BROADCOMV3D71_OWN_CALL;
     return [[BroadcomV3D71Texture alloc] initWithDevice:self descriptor:descriptor surface:surface plane:plane];
 }
 
@@ -986,6 +1121,7 @@ static void keepCode(id<MTLFunction> function, const char *folder, const char *p
 
 - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor
 {
+    BROADCOMV3D71_OWN_CALL;
     return [[BroadcomV3D71Heap alloc] initWithDevice:self descriptor:descriptor];
 }
 

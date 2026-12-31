@@ -11,10 +11,14 @@
 //      twins    two pipelines of the same functions, each with numbers of its own, that change places
 //      threads  three threads draw with one pipeline, each with a buffer that it changes until it commits
 //      short    pipelines that are let go of while programs for them are made
+//      kept     one setting for long, and one that is only passed at the end (tools/filmkept.sh, with one folder for several processes)
+//      other    a third one
+//  And at the end how many such programs were made, how many were there from an earlier process, and how many draws had one.
 //
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <mach/mach.h>
+#import "fillformats.h"
 
 enum { kSide = 2048, kSeen = 200 };
 struct Curve { float until[4], slope[4], start[4], scale[4], shift[4], power[4], add[4]; };
@@ -157,6 +161,9 @@ int main(int argc, const char *argv[])
                     say("first", n, draw(queue, state, into, one, n < pictures / 2 ? 0 : 300, -1));
                     say("second", n, draw(queue, second, into, other, n < pictures / 2 ? 300 : 0, -1));
                     usleep(10000);
+                } else if ([name isEqualToString:@"kept"] || [name isEqualToString:@"other"]) {
+                    say(name.UTF8String, n, draw(queue, state, into, one, [name isEqualToString:@"other"] ? 100 : n < pictures - 20 ? 0 : 300, -1));
+                    usleep(n < 20 ? 20000 : 0); // (what was kept is looked for beside the drawing)
                 } else if ([name isEqualToString:@"short"]) {
                     say("short", n, draw(queue, state, into, one, n / 7, -1));
                     if (n % 7 == 5) { // just as its programs are being made
@@ -169,6 +176,13 @@ int main(int argc, const char *argv[])
             }
         }
         fprintf(stderr, "filmlife: at the end %.1f MB more\n", megabytes() - before);
+        const Tells tell = driverTells("BroadcomV3D71KnownDrawsCounts");
+        uint64_t counts[5] = {0};
+        if (tell != NULL) {
+            tell(counts);
+        }
+        fprintf(stderr, "filmlife: made %llu, of no use %llu, kept before %llu, draws without %llu, with %llu\n", counts[0], counts[1], counts[4], counts[2], counts[3]);
+        usleep(300000); // (what is kept is written beside)
     }
     return 0;
 }

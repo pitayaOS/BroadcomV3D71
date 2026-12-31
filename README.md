@@ -1,14 +1,16 @@
 # BroadcomV3D71
 
-BroadcomV3D71 lets macOS 26.5 draw with the GPU of the Raspberry Pi 5, Broadcom's V3D 7.1. Every program gets a Metal device, and the desktop, OpenGL and OpenCL run on the GPU. 3D in web pages does too, with a second copy of the plug-in on the system volume.
+BroadcomV3D71 lets macOS 26.5 and 26.7.5 draw with the GPU of the Raspberry Pi 5, Broadcom's V3D 7.1. Programs get a Metal device, and the desktop, OpenGL and OpenCL run on the GPU. Safari draws web pages with the GPU only if a second copy of the plug-in is on the system volume, which a sealed system does not allow. Firefox needs no second copy.
 
 It has three parts: a kernel extension that runs the GPU, a Metal plug-in that macOS loads into every program that uses Metal, and a compiler that turns Metal's shaders into programs for the GPU, with [Mesa](https://mesa3d.org)'s V3D compiler behind it.
 
 ## What you need
 
-- a Raspberry Pi 5 that starts macOS 26.5 (build 25F71): with [planckBoot](https://github.com/pitayaOS/planckBoot), [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), which passes the driver's requests for the GPU's clock on to the firmware, and [device trees](https://github.com/pitayaOS/DeviceTrees), which have the GPU's node
+- a Raspberry Pi 5 that starts macOS 26.5 (build 25F71) or 26.7.5 (build 25G450): with [planckBoot](https://github.com/pitayaOS/planckBoot), [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), which passes the driver's requests for the GPU's clock on to the firmware, and [device trees](https://github.com/pitayaOS/DeviceTrees), which have the GPU's node
 - drivers for storage ([BroadcomBCM2712](https://github.com/pitayaOS/BroadcomBCM2712), [RP1](https://github.com/pitayaOS/RP1)) and for the display
 - a kernel collection with the kernel extension in it, see [Building.md](Documents/Building.md)
+
+The driver is young. It was tried on boards with 8 GB, chip steppings C1 and D0, at 1080p and at 4K with 60 Hz.
 
 Nothing of Apple's is in this repository. [Limits.md](Documents/Limits.md) says what the driver cannot do.
 

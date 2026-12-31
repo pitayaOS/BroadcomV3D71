@@ -195,23 +195,34 @@ void BroadcomV3D71FromExtended(MTLPixelFormat format, BOOL curved, uint16_t *hal
     });
     const uint16_t *of = numbers[curved ? 1 : 0];
     const unsigned kind = (unsigned)(format - kBroadcomV3D71Planes) & ~1u;
-    if (kind == kWithAlpha) {
-        const uint16_t *words = pixels;
-        for (NSUInteger i = 0; i < count; i++, halves += 4, words += 4) {
-            halves[0] = of[words[2] >> 6];
-            halves[1] = of[words[1] >> 6];
-            halves[2] = of[words[0] >> 6];
-            halves[3] = ofTen[words[3] >> 6];
+    // The rows are mostly in memory that no cache holds, where each load goes to the memory, however little it fetches: so a piece of the line is fetched as a whole, and read here
+    enum { kPiece = 256 };
+    union { uint16_t words[4 * kPiece]; uint32_t colours[kPiece]; } piece;
+    uint8_t own[kPiece];
+    const NSUInteger bytes = kind == kWithAlpha ? 8 : 4;
+    for (NSUInteger first = 0; first < count; first += kPiece) {
+        const NSUInteger here = MIN(count - first, (NSUInteger)kPiece);
+        memcpy(&piece, (const uint8_t *)pixels + first * bytes, here * bytes);
+        if (kind == kWithAlpha) {
+            for (NSUInteger i = 0; i < here; i++, halves += 4) {
+                const uint16_t *words = piece.words + 4 * i;
+                halves[0] = of[words[2] >> 6];
+                halves[1] = of[words[1] >> 6];
+                halves[2] = of[words[0] >> 6];
+                halves[3] = ofTen[words[3] >> 6];
+            }
+            continue;
         }
-        return;
-    }
-    const uint32_t *colours = pixels;
-    for (NSUInteger i = 0; i < count; i++, halves += 4) {
-        const uint32_t word = colours[i];
-        halves[0] = of[word >> 20 & 1023];
-        halves[1] = of[word >> 10 & 1023];
-        halves[2] = of[word & 1023];
-        halves[3] = kind == kWithoutAlpha ? 0x3c00 : ofAlpha[alphas[i]];
+        if (kind != kWithoutAlpha) {
+            memcpy(own, alphas + first, here);
+        }
+        for (NSUInteger i = 0; i < here; i++, halves += 4) {
+            const uint32_t word = piece.colours[i];
+            halves[0] = of[word >> 20 & 1023];
+            halves[1] = of[word >> 10 & 1023];
+            halves[2] = of[word & 1023];
+            halves[3] = kind == kWithoutAlpha ? 0x3c00 : ofAlpha[own[i]];
+        }
     }
 }
 

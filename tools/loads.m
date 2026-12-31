@@ -13,6 +13,7 @@
 //
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <objc/message.h>
 
 extern id<MTLDevice> pretendDevice(void);
 
@@ -195,6 +196,18 @@ static const char *const kCases[] = {
     "cut-moved some", "cut-found some", "cut-painted some", "parted-moved some", "parted-found some", "parted-painted some",
 };
 
+/// Whether the last of the passes that ran knows which groups of tiles it drew. Who has a copy of the picture goes by that, and of a pass that does not know it all of the picture counts as changed
+static BOOL gKnows;
+static void runs(id<MTLCommandBuffer> buffer)
+{
+    NSArray *const jobs = [(id)buffer respondsToSelector:NSSelectorFromString(@"jobs")] ? [[(id)buffer valueForKey:@"jobs"] copy] : nil;
+    [buffer commit];
+    [buffer waitUntilCompleted];
+    uint32_t groups[32] = {0}, width = 0, height = 0; // (struct BroadcomV3D71DrawnGroups has seven of these numbers)
+    const SEL ask = NSSelectorFromString(@"takesDrawnGroups:width:height:");
+    gKnows = [jobs.lastObject respondsToSelector:ask] && ((BOOL (*)(id, SEL, void *, uint32_t *, uint32_t *))objc_msgSend)(jobs.lastObject, ask, groups, &width, &height) && groups[0] != 0;
+}
+
 /// The cases "cut-..." and "parted-..." into this picture. The address and the number are of others until the draws are encoded
 static void drawnBehind(NSString *name, id<MTLTexture> into)
 {
@@ -248,8 +261,7 @@ static void drawnBehind(NSString *name, id<MTLTexture> into)
     [e endEncoding];
     *(uint64_t *)address.contents = memory.gpuAddress;
     *(uint64_t *)number.contents = pictures[0].gpuResourceID._impl;
-    [buffer commit];
-    [buffer waitUntilCompleted];
+    runs(buffer);
     if (buffer.error != nil) {
         printf("%s: %s\n", name.UTF8String, buffer.error.localizedDescription.UTF8String);
     }
@@ -535,8 +547,7 @@ static NSArray *drawn(NSString *name)
     if ([name hasPrefix:@"changed-"]) { // by this program, after the draw is encoded
         memcpy(vertices.contents, is(@"changed-to-whole") ? full : small, sizeof(full));
     }
-    [buffer commit];
-    [buffer waitUntilCompleted];
+    runs(buffer);
     if (buffer.error != nil && getenv("V3DLISTS") == NULL) {
         printf("%s: %s\n", name.UTF8String, buffer.error.localizedDescription.UTF8String);
     }
@@ -583,8 +594,7 @@ static id<MTLTexture> drawnAtRandom(uint32_t seed)
         [e drawPrimitives:strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:count];
     }
     [e endEncoding];
-    [buffer commit];
-    [buffer waitUntilCompleted];
+    runs(buffer);
     return into;
 }
 
@@ -630,7 +640,7 @@ int main(int argc, const char *argv[])
             const NSUInteger first = jobs();
             gTurned = [name hasPrefix:@"turned-"] && getenv("V3DREAL") == NULL; // (a private setting: this Mac's GPU draws the case that is not turned)
             store(folder, name, [name hasPrefix:@"random"] ? @[drawnAtRandom((uint32_t)[name substringFromIndex:6].intValue)] : drawn(name));
-            printf("case %s %lu %lu\n", name.UTF8String, first, jobs());
+            printf("case %s %lu %lu %s\n", name.UTF8String, first, jobs(), gKnows ? "knows" : "-");
         }
     }
     return 0;

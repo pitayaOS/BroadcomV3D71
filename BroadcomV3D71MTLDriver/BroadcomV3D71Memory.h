@@ -35,6 +35,9 @@
 - (void)leave:(BroadcomV3D71Memory *)memory;
 /// What waits goes now
 - (void)empty;
+/// Makes room for so many bytes more below `most` of the program's own memory with addresses for the GPU: what waits goes, and then surfaces whose address only copying passes ever had give it back, first those that
+/// none has copied for longest. None that was copied within the last second: rather the processor copies than that two take turns with one place. NO: there is not enough. `gone`: how many gave theirs back
+- (BOOL)makesRoomFor:(NSUInteger)length below:(NSUInteger)most device:(BroadcomV3D71Device *)device gone:(NSUInteger *)gone;
 /// Bytes that wait
 @property (readonly, nonatomic) NSUInteger bytes;
 @end
@@ -61,6 +64,14 @@ static inline BOOL BroadcomV3D71Reaches(uint32_t address, uint32_t length, uint3
 /// Where it is for the GPU. With a device that has no kext the memory is the program's alone, and this an address made up for it.
 /// Of memory made with `later`, the first question maps it, and 0 says that it cannot be.
 @property (readonly, nonatomic) uint64_t gpuAddress;
+/// The same for a pass that copies it, runs on this thread and is through when -endsCopying is called. 0: there is no address, and that call is not to come. What asks for `gpuAddress` in between, on this thread, does
+/// not keep it. Memory whose address nobody else ever asked for can give it back, and is mapped again when the next one asks
+- (uint64_t)beginsCopying;
+- (void)endsCopying;
+/// When the last such pass was through, if the address could be given back now; else 0
+@property (readonly, nonatomic) uint64_t idleSince;
+/// YES: it has none any more
+- (BOOL)givesAddressBack;
 /// Where the GPU has nothing any more. 0: not known, as of memory that the program gave
 @property (readonly, nonatomic) uint64_t gpuEnd;
 /// The kext's number for it; 0: it has none
@@ -74,6 +85,8 @@ static inline BOOL BroadcomV3D71Reaches(uint32_t address, uint32_t length, uint3
 /// What the GPU's programs alone keep in it while a job runs, for that job's file (V3DLISTS): nobody reads after the job what is left there, and which thread
 /// or group had which part of it is the GPU's to choose. NULL: somebody may read it
 @property (nonatomic) const char *lostAfterJob;
+/// There are a picture's pixels in it, a texture's rows or its copy for sampling: the files of a told picture's jobs say where it is and leave out what is in it
+@property (nonatomic) BOOL hasPicture;
 /// The CPU does not cache it (a surface made so, as WindowServer's are): there is nothing to sync, and of a 4K picture that would be much
 @property (nonatomic) BOOL uncached;
 @property (readonly, nonatomic) NSUInteger length;
@@ -83,6 +96,10 @@ static inline BOOL BroadcomV3D71Reaches(uint32_t address, uint32_t length, uint3
 /// For a program's own memory, which the CPU caches and the GPU reads and writes behind the caches: before a job reads it
 /// (written: NO), before a job writes it and after that job (written: YES). Nothing to do for the kext's memory.
 - (void)syncWritten:(BOOL)written;
+/// The same of a part of it, from one of the GPU's addresses to another: the lines of the caches in which that lies. All of it if `first` is not in here, or with a kext that does not know parts
+- (void)syncWritten:(BOOL)written from:(uint64_t)first to:(uint64_t)end;
+/// Whether one of the GPU's addresses is in here, as it is mapped now. (Asking for `gpuAddress` would map it, and count as somebody who needs it)
+- (BOOL)holds:(uint64_t)address;
 /// All of it is to count for the program with this token: -setOwnerWithIdentity: of what is made of it. The kernel's answer, for memory of
 /// -memoryForProgramWithLength:..., and else KERN_SUCCESS, without anything done.
 - (kern_return_t)handOnTo:(task_id_token_t)token;

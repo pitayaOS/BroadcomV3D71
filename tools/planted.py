@@ -2,7 +2,8 @@
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
 
-"""planted.py <clone>: the copy unit's tests as they are, then with each planted mistake, which one of them has to find. Only what a mistake touches is compiled again; four at a time."""
+"""planted.py <clone>: the copy unit's tests as they are, then with each planted mistake, which one of them has to find. Only what a mistake touches is compiled again; four at a time (JOBS).
+Needs no Pi, nor macOS: it runs under Linux with clang, too."""
 import os, re, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 clone = os.path.abspath(sys.argv[1]); out = f"{clone}/build/planted"; os.makedirs(out, exist_ok=True)
@@ -10,6 +11,8 @@ T = "aCopyIsWhereTheTexturesLookForIt aCopyThatReachesPastItsMemoryIsRefused aCo
 UNITS = [f"BroadcomV3D71/V3D{n}.cpp" for n in "AddressSpace Copy Flush GPU Identity Jobs LineNotes Measure Memory MemoryUnit Tables Power Programs Scene Scenes SelfTest Start Statistics Tiles".split()]
 UNITS += [f"tests/{n}" for n in sorted(os.listdir(f"{clone}/tests")) if n.endswith(".cpp")]
 FLAGS = "-std=gnu++20 -O1 -fsanitize=undefined -fno-sanitize-recover=all -w -DV3D_HOST_TESTS=1 -IBroadcomV3D71 -Itests".split()
+LINUX, COMPILER = sys.platform == "linux", ["clang++"] if sys.platform == "linux" else ["xcrun", "clang++"]
+FLAGS += ["-Itests/linux", "-include", "string.h", "-D__builtin_arm_yield=__builtin_ia32_pause", "-Wno-c++11-narrowing", "-pthread"] if LINUX else []  # (as tools/held.sh)
 clear = "        _c.hub.write(kIntClear, kHubCopyDone);\n        __atomic_store_n(&_copies"
 M = [("rowsInBytes","V3DCopy.cpp",".iis = move.rowBytes / cpp",".iis = move.rowBytes"),
  ("noPadding","V3DCopy.cpp","move.paddedHeight / down << kStrideShift","(move.height + down - 1) / down << kStrideShift"),
@@ -42,18 +45,17 @@ M = [("rowsInBytes","V3DCopy.cpp",".iis = move.rowBytes / cpp",".iis = move.rowB
  ("notSaid","V3DGPU.cpp","        _failure.coreStatus |= kCopyDone;",""),
  ("mayWrite","V3DMeasure.cpp","(c.writes ? kValid : 0)","(c.writes ? kValid | 1u << 29 : 0)"),
  ("validEntry","V3DMeasure.cpp","(c.writes ? kValid : 0)","kValid"),
- ("goesOnAnyway","V3DMeasure.cpp","        if (!good) {\n            break;\n        }\n",""),
+ ("goesOnAnyway","V3DMeasure.cpp","        if (!good || !all) {","        if (!all) {"),
  ("entryStays","V3DMeasure.cpp","    m.entry.write(0, 0);\n    v3dMemoryBarrier();\n    *reset = gpu.recover();\n    if (*reset != kIOReturnSuccess) {\n        return false;\n    }\n    const uint32_t kind","    v3dMemoryBarrier();\n    *reset = gpu.recover();\n    if (*reset != kIOReturnSuccess) {\n        return false;\n    }\n    const uint32_t kind"),
- ("neverBusy","V3DMeasure.cpp","round == kRounds / 2","round == kRounds * 2"), ("staysBusy","V3DMeasure.cpp","        if (round == kRounds) {\n            busy(context, false);\n        }\n",""),
- ("nothingOff","V3DMeasure.cpp","    gpu.leaveOut(c.off);\n",""),
+ ("neverBusy","V3DMeasure.cpp","            busy(context, true);\n",""), ("staysBusy","V3DMeasure.cpp","            busy(context, false);\n",""),
  ("offForGood","V3DMeasure.cpp","    v3dMemoryBarrier();\n    *reset = gpu.recover();\n    if (*reset != kIOReturnSuccess) {\n        return false;\n    }\n    const uint32_t kind","    const uint32_t kind"),
  ("onAfterReset","V3DMeasure.cpp"," || (notes.unit.control & 1) != 0",""),
- ("sixteen","V3DGPU.cpp","kMMUFaults & ~(1u << 16)) != 0","kMMUFaults) != 0"),
- ("neverForgets","V3DMeasure.cpp","(round >= kRounds || gpu.forgetTranslations()) && ",""), ("alwaysForgets","V3DMeasure.cpp","(round >= kRounds || gpu.forgetTranslations())","gpu.forgetTranslations()"),
+ ("neverForgets","V3DMeasure.cpp","                forgot = gpu.forgetTranslations();\n            }\n            const uint32_t flush","            }\n            const uint32_t flush"),
+ ("alwaysForgets","V3DMeasure.cpp","i < part.times && forgot; i++","i < (part.changes && part.times == 0 ? 1 : part.times) && forgot; i++"),
  ("fullSpare","V3DGPU.cpp","        _c.spare.write(at, 0);\n",""), ("halfSpare","V3DGPU.cpp","_c.spare.isValid() && at < 4096","_c.spare.isValid() && at < 2048"),
  ("handlersIn","V3DGPU.cpp","    *notes = {};\n    __atomic_store_n(&_inReset, true, __ATOMIC_SEQ_CST);","    *notes = {};")]
 def build(where, unit, obj):
-    r = subprocess.run(["nice", "-n", "10", "xcrun", "clang++", *FLAGS, "-c", unit, "-o", obj], cwd=where, capture_output=True, text=True)
+    r = subprocess.run(["nice", "-n", "10", *COMPILER, *FLAGS, "-c", unit, "-o", obj], cwd=where, capture_output=True, text=True)
     return "" if r.returncode == 0 else r.stderr.split("\n")[0]
 def includes(unit, header, seen):
     p = next((q for q in (f"{clone}/{os.path.dirname(unit)}/{os.path.basename(unit)}", f"{clone}/BroadcomV3D71/{unit}", f"{clone}/tests/{unit}") if os.path.exists(q)), None)
@@ -61,7 +63,7 @@ def includes(unit, header, seen):
     seen.add(p); names = re.findall(r'#include "([^"]+)"', open(p).read())
     return any(os.path.basename(n) == header or includes(os.path.basename(n), header, seen) for n in names)
 def test(name, objs):
-    exe = f"{out}/{name}.t"; r = subprocess.run(["xcrun", "clang++", "-fsanitize=undefined", *objs, "-o", exe], capture_output=True, text=True)
+    exe = f"{out}/{name}.t"; r = subprocess.run([*COMPILER, "-pthread", "-fsanitize=undefined", *objs, "-o", exe], capture_output=True, text=True)
     if r.returncode: return None, r.stderr[:200]
     bad = []
     for t in T:
@@ -70,7 +72,7 @@ def test(name, objs):
         if code: bad.append(f"{t}: {text.strip().splitlines()[0][:110] if text.strip() else code}")
     return bad, ""
 base = {u: f"{out}/{os.path.basename(u)}.o" for u in UNITS}
-pool = ThreadPoolExecutor(4)
+pool = ThreadPoolExecutor(int(os.environ.get("JOBS", 4)))
 errors = [e for e in pool.map(lambda u: build(clone, u, base[u]), UNITS) if e]
 if errors: sys.exit("\n".join(errors))
 bad, why = test("plain", list(base.values())); failed = 0

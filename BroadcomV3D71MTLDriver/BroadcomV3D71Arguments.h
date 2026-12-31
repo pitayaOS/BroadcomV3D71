@@ -65,9 +65,21 @@ void BroadcomV3D71Find(BroadcomV3D71Device *device, const struct v3dc_textures *
 /// What a program has to mix itself, as the texture unit does not: the pixels of the textures `unmixed` (a bit for each number; those of 32-bit
 /// floats, BroadcomV3D71Sampled) that a function samples with a sampler which wants them mixed, as bound now; and of any texture those that it
 /// samples with a sampler which wants another thing made of them (BroadcomV3D71Sampling.way)
-void BroadcomV3D71MixingOf(const struct v3dc_textures *named, const struct BroadcomV3D71Textures *textures, uint32_t unmixed, struct v3dc_mixing *mixing);
+/// `halves`: the textures of small floats (BroadcomV3D71IsSmallFloat); of these the texture unit does the mix, from a place that the program puts to the nearest 1/256 of a pixel, as an
+/// Apple GPU does. The unit cuts it: 1/256 of a pixel that is an infinity, or a very large number, is seen
+void BroadcomV3D71MixingOf(const struct v3dc_textures *named, const struct BroadcomV3D71Textures *textures, uint32_t unmixed, uint32_t halves, struct v3dc_mixing *mixing);
+/// Whether numbers of this type of V3D's (BroadcomV3D71Sampled.type) are floats of 16 bits or less, which the texture unit mixes and which may be far beyond 1
+static inline BOOL BroadcomV3D71IsSmallFloat(uint8_t type)
+{
+    return type >= 16 && type <= 20; // R16F, RG16F, RGBA16F, R11F_G11F_B10F, RGB9_E5
+}
 /// Whether there is a sampler of that kind, so that the above has to be asked also where no texture is of 32-bit floats
 BOOL BroadcomV3D71MixesOtherwise(const struct v3dc_textures *named, const struct BroadcomV3D71Textures *textures);
+/// V3DC_TEXTURE_STEP: 1/512 of a pixel of the texture as it is bound, a view as the view, along `axis`; 0 without a texture
+float BroadcomV3D71StepOf(id<MTLTexture> _Nullable texture, uint32_t axis);
+/// V3DC_HANDED_STEP: what a vertex program adds to a place in texture `buffer` of the fragment function (`named`, `textures`), which is `mixed` by the texture unit: the same, or 0 where the sampler
+/// has not two linear filters and the usual way
+float BroadcomV3D71HandedStepOf(const struct v3dc_textures *named, const struct BroadcomV3D71Textures *textures, uint32_t buffer, uint32_t value, BOOL mixed);
 /// What such a program asks of the stage's sampler `sampler` (V3DC_SAMPLER_LEVEL): `which` of V3DC_LEAST_LEVEL and so on
 float BroadcomV3D71LevelOf(const struct BroadcomV3D71Textures *textures, uint32_t sampler, uint32_t which);
 

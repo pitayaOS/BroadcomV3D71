@@ -58,13 +58,15 @@ int main(int argc, const char *argv[])
             fprintf(stderr, "graph --list | <file> <operation>...\n");
             return 2;
         }
+        if (strcmp(argv[1], "--list") != 0) {
+            againAfter((char **)argv);
+        }
         const BOOL lists = strcmp(argv[1], "--list") == 0, plain = isHow("run"), goesOn = isHow("goeson"), beside = isHow("beside"), own = goesOn || beside || isHow("own"), heard = isHow("heard");
         FILE *out = lists ? stdout : fopen(argv[1], "a");
         id<MTLDevice> device = lists ? nil : pretendDevice();
         id<MTLCommandQueue> queue = [device newCommandQueue];
         if (!lists) {
             fprintf(stderr, "graph: on %s\n", device.name.UTF8String);
-            againAfter((char **)argv);
         }
         // a, b: 8 x 8, between 0.1 and 0.9; m, n: 40 x 24 and 24 x 32; p: 1 x 4 x 12 x 12, w: 6 x 4 x 3 x 3; i: 8 x 8 whole numbers
         NSMutableArray<NSString *> *names = [NSMutableArray array];

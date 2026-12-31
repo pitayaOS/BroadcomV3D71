@@ -64,6 +64,7 @@ uniform(struct v3dc_uniform u, const struct v3dc_program *program)
 	case V3DC_SAMPLER: return SAMPLERS + 32u * u.buffer + u.value;
 	case V3DC_SPILL_ADDRESS: return ASIDE;
 	case V3DC_TEXTURE_WIDTH: case V3DC_TEXTURE_HEIGHT: return TEXELS;
+	case V3DC_TEXTURE_STEP: return bits(1.0f / (512 * (u.value < 2 ? TEXELS : 1)));
 	case V3DC_TEXTURE_DEPTH: case V3DC_TEXTURE_LAYERS: case V3DC_TEXTURE_LEVELS: case V3DC_TEXTURE_SAMPLES: return 1;
 	case V3DC_STORAGE_BYTES: return WORDS * 4;
 	case V3DC_VIEWPORT_X_SCALE: case V3DC_VIEWPORT_Y_SCALE: return bits(512);

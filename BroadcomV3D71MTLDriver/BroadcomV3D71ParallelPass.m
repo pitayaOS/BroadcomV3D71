@@ -7,6 +7,7 @@
 //
 
 #import "BroadcomV3D71ParallelPass.h"
+#import "BroadcomV3D71Pace.h"
 #import "BroadcomV3D71CommandQueue.h"
 
 // Metal's base class has part of the protocol, which the compiler cannot know; and what is not written here is answered by
@@ -56,6 +57,7 @@ static const char *const kProtocols[] = {"MTLParallelRenderCommandEncoder", "MTL
 /// The base class makes a command buffer for each: here they all belong to the pass's own.
 - (id<MTLRenderCommandEncoder>)renderCommandEncoder
 {
+    BROADCOMV3D71_OWN_CALL;
     @synchronized(_guard) {
         BroadcomV3D71RenderCommandEncoder *part = [_whole newPart];
         if (part != nil) {
@@ -94,6 +96,7 @@ static const char *const kProtocols[] = {"MTLParallelRenderCommandEncoder", "MTL
 
 - (void)endEncoding
 {
+    BROADCOMV3D71_OWN_CALL;
     if (_whole == nil) {
         return; // ended before: the base class has let go of the command buffer
     }

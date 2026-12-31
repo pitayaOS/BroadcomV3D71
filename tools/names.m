@@ -6,8 +6,9 @@
 //
 //  Whatever a program is made for is in the name that it is kept under: each byte of v3dc_options and of v3dc_kernel_options is made another one, one at a time, and what
 //  their pointers show too, and each time the name has to be a new one. Else a process would take a program that was made for something else, from its own memory or
-//  from a file. Only `version` (the names have the plug-in's own, which the options must have) and `print` may change without it. A field that is added to
-//  the options is looked at without a word here. It needs no GPU and no compiler; tools/test.sh runs it.
+//  from a file. Only `version` (which is about how the structures lie in memory) and `print` may change without it. A field that is added to
+//  the options is looked at without a word here. And of the contents of buffers a name has the words that count, each of them, and nothing of the others; a field that comes behind the others
+//  and is 0 changes no name; and what is kept is only taken by whoever asks for the very thing that it was made from. It needs no GPU and no compiler; tools/test.sh runs it.
 //
 #include "BroadcomV3D71Compiler.m"
 
@@ -67,10 +68,151 @@ static void each(const char *what, const void *options, const uint8_t *used, siz
     }
 }
 
+static struct v3dc_made itself;
+
+/// As compile() has it, for programs that go by all words of the contents
+static NSString *nameOf(NSData *vertex, NSData *fragment, const struct v3dc_options *options)
+{
+    struct Wanted wanted = wantedIn(made->making, options->known, options->known_count, options->gpu_patch);
+    baseOf(wanted.origin.base, made->making, vertex, fragment, options);
+    NSData *contents = nil;
+    return nameFor(&wanted, &kAllOfThem, &contents);
+}
+
+static NSString *nameOfKernel(NSData *same, const struct v3dc_kernel_options *options)
+{
+    uint8_t base[CC_SHA256_DIGEST_LENGTH];
+    baseOfKernel(base, made->making, same, options);
+    return digitsOf(base, YES);
+}
+
+static void must(BOOL right, const char *what, long at)
+{
+    if (!right && wrong++ < 20) {
+        printf("names: FAILED: %s, %ld\n", what, at);
+    }
+}
+
+/// The words that count, and the others
+static void checkCounting(NSData *vertex, NSData *fragment, struct v3dc_options o)
+{
+    enum { kFirst = 1040, kSecond = 24, kWords = (kFirst + kSecond) / 4 }; // (the first has more words than there are bits: those behind the last count always)
+    static uint8_t contents[2][kFirst];
+    for (size_t i = 0; i < sizeof(contents); i++) {
+        ((uint8_t *)contents)[i] = (uint8_t)(i * 7 % 255 + 1);
+    }
+    o.known[0] = (struct v3dc_known){.fragment = true, .buffer = 1, .bytes = contents[0], .count = kFirst};
+    o.known[1] = (struct v3dc_known){.buffer = 2, .offset = 8, .bytes = contents[1], .count = kSecond};
+    o.known_count = 2;
+    struct Wanted wanted = wantedIn(made->making, o.known, o.known_count, o.gpu_patch);
+    baseOf(wanted.origin.base, made->making, vertex, fragment, &o);
+    struct BroadcomV3D71Used used = {0};
+    for (uint32_t bit = 0; bit < 32 * V3DC_USED_WORDS; bit += 3) {
+        used.fragment.words[bit / 32] |= 1u << bit % 32;
+    }
+    used.vertex.words[0] = 5;
+    NSData *held = nil;
+    NSString *const name = nameFor(&wanted, &used, &held), *const kinds = nameOfKinds(&wanted);
+    must(![name isEqual:kinds], "a list of kinds has the name of a program", 0);
+    long counting = 0;
+    for (uint32_t word = 0; word < kWords; word++) {
+        const BOOL first = word < kFirst / 4;
+        const uint32_t bit = first ? word : word - kFirst / 4;
+        const BOOL counts = first ? bit >= 32 * V3DC_USED_WORDS || bit % 3 == 0 : (5 >> bit & 1) != 0;
+        counting += counts;
+        for (int byte = 0; byte < 4; byte++) {
+            uint8_t *const at = &contents[!first][4 * bit + (uint32_t)byte];
+            *at ^= 0x10;
+            NSData *other = nil;
+            must([nameFor(&wanted, &used, &other) isEqual:name] == !counts, counts ? "a word that counts is not in the name" : "a word that does not count is in the name", word);
+            must([other isEqual:held] == !counts, "nor right in what is written beside the programs", word);
+            *at ^= 0x10;
+        }
+        uint32_t written = 0;
+        memcpy(&written, (const uint8_t *)held.bytes + 4 * word, 4);
+        must(counts == (written != 0), "a word that does not count is written, or one that counts is not", word);
+    }
+    must(counting > 60 && counting < kWords / 2, "hardly any word was looked at, or too many count", counting);
+    for (uint32_t bit = 0; bit < 2 * 32 * V3DC_USED_WORDS; bit++) { // which words count is in the name too: a 0 that counts is no 0 that does not
+        struct BroadcomV3D71Used another = used;
+        ((uint32_t *)&another)[bit / 32] ^= 1u << bit % 32;
+        NSData *other = nil;
+        is("which words count", (long)bit, nameFor(&wanted, &another, &other));
+    }
+    // Numbers that move: whichever is there, the name is the same. But a word that is no such number has a name of its own, however many are said to move: 1, 2 and 3 are kinds, and flags are flags
+    struct BroadcomV3D71Used open = used;
+    memset(&open.moves, 0xff, sizeof(open.moves));
+    for (uint32_t bit = 0; bit < 32 * V3DC_USED_WORDS; bit += 3) {
+        static const uint32_t numbers[] = {0x41055c29, 0xc1055c29, 0x3f9e3779, 0x37800001, 0x477fffff}, others[] = {0, 1, 2, 3, 0x40000000, 0x41080000, 0x7fc00001, 0x00ff0101, 0x20010001, 0x47800001};
+        uint32_t was;
+        memcpy(&was, contents[0] + 4 * bit, 4);
+        NSString *one = nil;
+        NSData *other = nil;
+        for (size_t k = 0; k < sizeof(numbers) / sizeof(numbers[0]); k++) {
+            memcpy(contents[0] + 4 * bit, &numbers[k], 4);
+            NSString *const its = nameFor(&wanted, &open, &other);
+            must(one == nil || [its isEqual:one], "another number that moves has another name", bit);
+            must(![its isEqual:nameFor(&wanted, &used, &other)], "a program for any number has the name of one for this", bit);
+            one = its;
+        }
+        for (size_t k = 0; k < sizeof(others) / sizeof(others[0]); k++) {
+            memcpy(contents[0] + 4 * bit, &others[k], 4);
+            must(!v3dc_moves(others[k]), "is no number that moves", (long)others[k]);
+            must(![nameFor(&wanted, &open, &other) isEqual:one], "a word that is no number that moves has the name of one that is", bit);
+            is("a word that is no number that moves", (long)(bit * 100 + k), nameFor(&wanted, &open, &other));
+        }
+        memcpy(contents[0] + 4 * bit, &was, 4);
+    }
+
+    // What is kept is for whoever asks for the very thing, and for nobody else
+    const uint32_t head[8] = {kMagic, V3DC_VERSION, 32, 0, 1, 2, 3, 4};
+    NSData *const kept = withOrigin([NSData dataWithBytes:head length:sizeof(head)], &wanted, held);
+    must(isWanted(kept, &wanted, held), "what was made for something is not taken for it", 0);
+    struct Wanted another = wanted;
+    another.origin.sources[3] ^= 1;
+    must(isWanted(kept, &another, held), "what other sources of the same making made is not taken", 0);
+#define NOT(what, ...) do { struct Wanted w = wanted; NSData *c = held; __VA_ARGS__; must(!isWanted(kept, &w, c), "taken for another " what, 0); } while (0)
+    NOT("function or option", w.origin.base[31] ^= 1);
+    NOT("GPU", w.origin.chip = 6);
+    NOT("making", w.origin.making[0] ^= 1);
+    NOT("rule of names", w.origin.rule++);
+    NOT("content", { NSMutableData *m = [held mutableCopy]; ((uint8_t *)m.mutableBytes)[0] ^= 1; c = m; });
+    NOT("length of contents", c = [held subdataWithRange:NSMakeRange(0, held.length - 4)]; w.origin.contents -= 4);
+    NOT("kind, without contents", c = nil; w.origin.contents = 0);
+    for (NSUInteger length = 0; length < kept.length; length += length < 40 ? 1 : 97) {
+        must(!isWanted([kept subdataWithRange:NSMakeRange(0, length)], &wanted, held), "taken though it is cut", (long)length);
+    }
+    NSMutableData *longer = [kept mutableCopy];
+    [longer increaseLengthBy:4];
+    must(!isWanted(longer, &wanted, held), "taken though it is longer", 0);
+}
+
+/// Numbers that a later version has more, and that are 0, change no name
+static void checkMore(void)
+{
+    const uint32_t numbers[6] = {3, 0, 7, 0, 0, 0}, other[6] = {3, 0, 7, 0, 0, 1};
+    NSString *names[4];
+    const size_t lengths[4] = {3, 5, 6, 6};
+    for (int i = 0; i < 4; i++) {
+        CC_SHA256_CTX sum;
+        beginName(&sum, "test", made->making);
+        sumSome(&sum, i == 3 ? other : numbers, 4 * lengths[i]);
+        sumSome(&sum, numbers, 4);
+        names[i] = digestOf(&sum, YES);
+    }
+    must([names[0] isEqual:names[1]] && [names[1] isEqual:names[2]], "an option more that is not used changes the name", 0);
+    must(![names[2] isEqual:names[3]], "an option more that is used does not", 0);
+    CC_SHA256_CTX one, two; // and nothing slips from one list into the next
+    beginName(&one, "test", NULL), beginName(&two, "test", NULL);
+    sumSome(&one, (const uint32_t[]){1, 2}, 8), sumSome(&one, (const uint32_t[]){3}, 4);
+    sumSome(&two, (const uint32_t[]){1}, 4), sumSome(&two, (const uint32_t[]){2, 3}, 8);
+    must(![digestOf(&one, YES) isEqual:digestOf(&two, YES)], "numbers of two lists are told apart by nothing", 0);
+}
+
 int main(void)
 {
     @autoreleasepool {
-        compilerDigest = [NSMutableData dataWithLength:16];
+        made = &itself;
         all = [NSMutableSet set];
         NSData *vertex = [@"the vertex function" dataUsingEncoding:NSUTF8StringEncoding], *fragment = [@"and another" dataUsingEncoding:NSUTF8StringEncoding];
         NSData *(^code)(const char *) = ^(const char *text) { return [NSData dataWithBytes:text length:strlen(text)]; };
@@ -96,8 +238,8 @@ int main(void)
 #define OF(type, field) NSMakeRange(offsetof(struct type, field), sizeof(((struct type *)0)->field))
         // (what is behind the pointers comes after)
         const NSRange apart[] = {OF(v3dc_options, version), OF(v3dc_options, print), OF(v3dc_options, vertex_linked), OF(v3dc_options, fragment_linked), OF(v3dc_options, known),
-                                 OF(v3dc_options, known_count)};
-        each("a pipeline's options", &o, used, sizeof(o), apart, 6, ^(const void *options) { return nameOf(vertex, fragment, options); });
+                                 OF(v3dc_options, known_count), OF(v3dc_options, fragment_moves)}; // (which words move is in the kind of the contents: checkCounting())
+        each("a pipeline's options", &o, used, sizeof(o), apart, 7, ^(const void *options) { return nameOf(vertex, fragment, options); });
         const NSUInteger pipelines = all.count;
 #define TRY(what, ...) do { struct v3dc_options c = o; __VA_ARGS__; is(what, -1, nameOf(vertex, fragment, &c)); } while (0)
         TRY("the stage of what is known", c.known[0].fragment = false);
@@ -167,9 +309,15 @@ int main(void)
             pieces[i].count += 4;
         }
         is("another kernel", -1, nameOfKernel(fragment, &k));
-        ((uint8_t *)((NSMutableData *)compilerDigest).mutableBytes)[7] = 1;
-        is("a pipeline of another compiler", -1, nameOf(vertex, fragment, &o));
-        is("a kernel of another compiler", -1, nameOfKernel(vertex, &k));
+        checkCounting(vertex, fragment, o);
+        checkMore();
+        NSString *(^ofGPU)(uint32_t) = ^(uint32_t patch) { struct v3dc_options c = {.gpu_patch = patch}; return nameOf(vertex, fragment, &c); };
+        must([ofGPU(7) isEqual:ofGPU(10)] && ![ofGPU(6) isEqual:ofGPU(10)], "V3D 7.1.7 and 7.1.10 do not share their programs, or an earlier one does", 0);
+        itself.sources[2] = 9;
+        must([all containsObject:nameOf(vertex, fragment, &o)] && [all containsObject:nameOfKernel(vertex, &k)], "other sources of the same making have other names", 0);
+        itself.making[7] = 1;
+        is("a pipeline of another making", -1, nameOf(vertex, fragment, &o));
+        is("a kernel of another making", -1, nameOfKernel(vertex, &k));
         printf("names: %lu and %lu names for as many ways to make a pipeline's programs and a kernel's%s\n", (unsigned long)before, (unsigned long)(all.count - before),
                wrong != 0 ? "" : ", each its own");
         if (pipelines < 100 || all.count - before < 100) {

@@ -11,6 +11,7 @@
 //
 
 #import "BroadcomV3D71Device.h"
+#import "BroadcomV3D71Pace.h"
 
 @class BroadcomV3D71Buffer, BroadcomV3D71Job, BroadcomV3D71Jump, BroadcomV3D71Memory, BroadcomV3D71Texture;
 struct Pass;
@@ -23,10 +24,27 @@ NSArray *BroadcomV3D71Joined(NSArray *list, NSArray *more, id one) NS_RETURNS_RE
 @interface BroadcomV3D71CommandQueue : _MTLCommandQueue <MTLCommandQueue>
 @end
 
+/// What speaks against a commit that returns while the GPU still draws, in this order: of several the first one is told. tools/pacering.py has these numbers, too
+enum BroadcomV3D71NotEarly {
+    kBroadcomV3D71Early,         // nothing
+    kBroadcomV3D71NotAlone,      // it is not one buffer that is handed over
+    kBroadcomV3D71NotDraws,      // a job is no pass that only draws, or an encoder ended without its job
+    kBroadcomV3D71NotReady,      // some of a pass is made only when it runs, by what memory holds then
+    kBroadcomV3D71NotOurs,       // a pass draws into what is neither the display's nor the driver's own memory: others look at it as soon as the commit is back
+    kBroadcomV3D71NotShown,      // none draws into a surface of the display's
+    kBroadcomV3D71OverSurface,   // a buffer has a surface's memory, which others write at any time
+    kBroadcomV3D71InPlace,       // something is sampled where the program has it, and not out of a copy
+    kBroadcomV3D71LacksTiles,    // it samples another surface whose copy is old and notes what it lacks: that is made right only when the job runs, out of what the surface holds then
+    kBroadcomV3D71HasEvent, kBroadcomV3D71HasSet, kBroadcomV3D71HasSample, // it waits for an event or signals one, has a residency set, takes a time
+    kBroadcomV3D71NotEarlies
+};
+
 @interface BroadcomV3D71CommandBuffer : _MTLCommandBuffer <MTLCommandBuffer>
 
 /// What threads lock that share the buffer: not the buffer itself, which a program may have locked
 @property (readonly, nonatomic) NSObject *guard;
+/// Which one it is of the process's, by when they were made, from 1 on
+@property (readonly, nonatomic, direct) uint64_t number;
 
 /// From an encoder that ends: its job, or why it has none, which the buffer then fails with.
 - (void)add:(BroadcomV3D71Job *)job orFailure:(NSError *)failure;
@@ -67,6 +85,13 @@ NSArray *BroadcomV3D71Joined(NSArray *list, NSArray *more, id one) NS_RETURNS_RE
 - (void)lacks:(NSString *)why;
 - (void)lacks:(NSString *)why code:(MTLCommandBufferError)code;
 
+/// A draw is left out, for `why`. A program is told as above. WindowServer is told by the same error, but not each time (BroadcomV3D71Misses.h)
+- (void)misses:(NSString *)why;
+/// WindowServer's: the first of these, or nil
+@property (readonly, nonatomic) NSError *missing;
+/// WindowServer's: it drew into a surface of a display
+@property (readonly, nonatomic) BOOL drewDisplay;
+
 /// The same of an encoder that the program asked for and did not get: none of those that it has is at fault.
 - (void)lacksEncoder:(NSString *)why;
 
@@ -77,6 +102,18 @@ NSArray *BroadcomV3D71Joined(NSArray *list, NSArray *more, id one) NS_RETURNS_RE
 /// It is committed (-commit is in BroadcomV3D71Graph.m), and runs when those before it in the queue have: what the two above say stays. And every IOSurface that the jobs work with counts as in use from
 /// now on (IOSurfaceIsInUse, for all programs) until they have run, as Apple's drivers have it, so that nobody takes one for a next frame that is still to be read.
 - (void)noteCommit;
+
+/// After -noteCommit and before it runs: whether its commit may return before the GPU is done, or the first reason why not. `count`: so many buffers are handed over at once. `shows`: whether a texture is one
+/// of the display's. It only looks
+- (enum BroadcomV3D71NotEarly)whyNotEarly:(NSUInteger)count shows:(BOOL (^)(BroadcomV3D71Texture *texture))shows;
+
+/// For BroadcomV3D71Pace.h: from each way to commit, as it begins and as it returns; and what is noted of a picture, or NULL of any other buffer.
+/// The first gives the buffer back, or nil while nobody asks: the program may let go of it in a handler before the commit returns, so it is held until then, and not touched otherwise
+- (BroadcomV3D71CommandBuffer *)paceCommits;
+- (void)paceReturns;
+/// Between the two, as it is handed over with so many: what -whyNotEarly:shows: says goes to the recorder. Nothing goes by it
+- (void)paceAsks:(NSUInteger)count;
+@property (readonly, nonatomic) const struct BroadcomV3D71PaceNote *paced;
 
 /// Runs the jobs, and lets go of the surfaces. Nil, or the first failure: of the jobs after it only those run that signal events.
 /// `scheduled` is called once, when what the jobs draw is there and before the surfaces are let go: a program shows its drawable
@@ -104,6 +141,8 @@ NSArray *BroadcomV3D71Joined(NSArray *list, NSArray *more, id one) NS_RETURNS_RE
 /// For the job that this thread hands to the kext: the rank of the queue whose command buffer it runs, as BroadcomV3D71Draw::milliseconds and
 /// BroadcomV3D71Compute::milliseconds have it
 uint32_t BroadcomV3D71Rank(void);
+/// What `runs` hands over has this one instead
+void BroadcomV3D71WithRank(uint32_t rank, void (^runs)(void));
 
 /// Hands a job to the kext (kBroadcomV3D71Draw, ...Compute or ...Move) and waits for it. All of the GPU's work goes through here: for the command buffer that this
 /// thread runs it is noted when the GPU began and ended, which are the buffer's GPUStartTime and GPUEndTime.

@@ -8,6 +8,7 @@
 //  the device that tools/programs/pretend.m gives. The driver makes programs for numbers that come again (BroadcomV3D71KnownDraws.h): no picture may be another for it, whoever
 //  writes these numbers and when. The pass loads a picture that all of it is drawn over, so that a load left out where it must not be shows.
 //  "beside": into a large picture of which little is drawn, one after the other, so that the driver itself decides when to make such a program.
+//  CASES="late last": these alone.
 //
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -16,6 +17,8 @@ enum { kWide = 208, kHigh = 120, kPictures = 3, kRing = 65536 };
 struct Matrix { float red[3], green[3], blue[3], add[3]; };
 struct Curve { float until[4], slope[4], start[4], scale[4], shift[4], power[4], add[4]; };
 struct Film { struct Matrix yuv; struct Curve toLight; struct Matrix screen; struct Curve toScreen; };
+struct Glass { float size[2], depth, width, power, spread, lift; __fp16 gain; uint16_t gap0; __fp16 red[3]; uint16_t gap1; __fp16 green[3]; uint16_t gap2; __fp16 blue[3]; uint16_t gap3; __fp16 tint[4], soft[2]; };
+_Static_assert(sizeof(struct Glass) == 68, "as tools/films.metal has it");
 
 static id<MTLDevice> gDevice;
 static id<MTLCommandQueue> gQueue;
@@ -41,6 +44,27 @@ static struct Film numbers(int kind)
     return f;
 }
 
+/// Each kind another, and in the gaps between them `rubbish`
+static struct Glass glass(int kind, uint16_t rubbish)
+{
+    const float some = 0.05f * (float)kind;
+    const struct Glass g = {.size = {kWide, kHigh}, .depth = -20 + 4 * some, .width = 24, .power = 2, .spread = 1.5f + some, .lift = 0.125f, .gain = (__fp16)(1.1f - some), .gap0 = rubbish,
+                            .red = {1.4f, -0.1f, -0.1f}, .gap1 = rubbish, .green = {-0.3f, (__fp16)(1.2f + some), -0.3f}, .gap2 = rubbish, .blue = {-0.1f, -0.1f, 1.4f}, .gap3 = rubbish,
+                            .tint = {0.1f, 0.1f, 0.12f, (__fp16)(kind == 2 ? 0 : 0.3f)}, .soft = {0.5f, 0.5f}};
+    return g;
+}
+
+/// The same for the light on its edge, whose colours stay as they are if `kind` is even
+static struct Glass light(int kind)
+{
+    struct Glass g = glass(kind, 0);
+    if (kind % 2 == 0) {
+        g.red[0] = g.green[1] = g.blue[2] = 1;
+        g.red[1] = g.red[2] = g.green[0] = g.green[2] = g.blue[0] = g.blue[1] = g.tint[3] = 0;
+    }
+    return g;
+}
+
 static id<MTLTexture> plane(MTLPixelFormat format, NSUInteger bytes, NSUInteger wide, NSUInteger high, int number)
 {
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:wide height:high mipmapped:NO];
@@ -57,13 +81,15 @@ static id<MTLTexture> plane(MTLPixelFormat format, NSUInteger bytes, NSUInteger 
     return t;
 }
 
-static id<MTLRenderPipelineState> pipeline(NSString *vertex, NSString *fragment, BOOL spare)
+static id<MTLRenderPipelineState> pipeline(NSString *vertex, NSString *fragment, BOOL spare, BOOL blends)
 {
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = [gLibrary newFunctionWithName:vertex];
     d.fragmentFunction = [gLibrary newFunctionWithName:fragment];
     d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
     d.colorAttachments[1].pixelFormat = spare ? MTLPixelFormatRGBA16Float : MTLPixelFormatInvalid;
+    d.colorAttachments[0].blendingEnabled = blends;
+    d.colorAttachments[0].destinationRGBBlendFactor = d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     NSError *error = nil;
     id<MTLRenderPipelineState> made = [gDevice newRenderPipelineStateWithDescriptor:d error:&error];
     if (made == nil) {
@@ -73,7 +99,8 @@ static id<MTLRenderPipelineState> pipeline(NSString *vertex, NSString *fragment,
     return made;
 }
 
-static const char *const kCases[] = {"same", "bytes", "ring", "changes", "last", "late", "blit", "private", "two", "two-bytes", "hands", "kinds", "drops", "drops-late", "early", "early-late", "odd", "spare"};
+static const char *const kCases[] = {"same", "bytes", "ring", "changes", "last", "late", "blit", "private", "two", "two-bytes", "hands", "kinds", "drops", "drops-late", "early", "early-late", "odd", "spare", "glass", "glass-gaps", "glass-changes", "glass-late",
+                                     "rim", "rim-changes", "rim-late", "held", "held-changes", "held-late"};
 
 int main(int argc, const char *argv[])
 {
@@ -97,9 +124,14 @@ int main(int argc, const char *argv[])
         }
         for (size_t c = 0; c < (beside ? 4 : sizeof(kCases) / sizeof(kCases[0])); c++) @autoreleasepool {
             NSString *name = @(kCases[c]);
+            const char *const cases = getenv("CASES");
+            if (cases != NULL && ![[@(cases) componentsSeparatedByString:@" "] containsObject:name]) {
+                continue;
+            }
             BOOL (^is)(NSString *) = ^BOOL(NSString *one) { return [name isEqualToString:one]; };
-            const BOOL early = [name hasPrefix:@"early"], drops = early || [name hasPrefix:@"drops"], spare = is(@"spare"), kinds = is(@"kinds");
-            id<MTLRenderPipelineState> state = pipeline(is(@"hands") ? @"corners_hands" : @"corners", early ? @"film_early" : drops ? @"film_drops" : is(@"odd") ? @"film_odd" : kinds ? @"film_kinds" : @"film", spare);
+            const BOOL panes = [name hasPrefix:@"glass"], held = [name hasPrefix:@"held"], rims = held || [name hasPrefix:@"rim"], early = [name hasPrefix:@"early"], drops = early || [name hasPrefix:@"drops"], spare = is(@"spare"), kinds = is(@"kinds");
+            id<MTLRenderPipelineState> state = pipeline(is(@"hands") ? @"corners_hands" : @"corners", early ? @"film_early" : drops ? @"film_drops" : is(@"odd") ? @"film_odd" : kinds ? @"film_kinds"
+                                                            : panes ? @"film_glass" : held ? @"film_held" : rims ? @"film_rim" : @"film", spare, panes);
             id<MTLBuffer> ring = [gDevice newBufferWithLength:kRing options:0], other = [gDevice newBufferWithLength:4096 options:0];
             id<MTLBuffer> hidden = [gDevice newBufferWithLength:4096 options:MTLResourceStorageModePrivate];
             MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:wide height:high mipmapped:NO];
@@ -130,6 +162,9 @@ int main(int argc, const char *argv[])
                 const int kind = n % 2;
                 const int whole = !(is(@"drops") || is(@"early")) || n % 2 == 0;
                 *(struct Film *)((uint8_t *)ring.contents + at) = film;
+                if (panes || rims) {
+                    *(struct Glass *)((uint8_t *)ring.contents + at) = rims ? light([name hasSuffix:@"changes"] ? n : 0) : glass([name hasSuffix:@"changes"] ? n : 0, (uint16_t)(is(@"glass-gaps") ? 0x3c00 + 77 * n : 0));
+                }
                 *(struct Film *)other.contents = is(@"hands") ? numbers(3 + n / 2) : film;
                 *(int *)((uint8_t *)other.contents + 1024) = whole;
                 id<MTLCommandBuffer> buffer = [gQueue commandBuffer];
@@ -189,6 +224,9 @@ int main(int argc, const char *argv[])
                 [e endEncoding];
                 if (is(@"late") && n != 0) {
                     *(struct Film *)ring.contents = then;
+                }
+                if ((panes || rims) && [name hasSuffix:@"late"] && n != 0) {
+                    *(struct Glass *)ring.contents = rims ? light(n) : glass(n, 0);
                 }
                 if ((is(@"drops-late") || is(@"early-late")) && n % 2 != 0) {
                     *(int *)((uint8_t *)other.contents + 1024) = 0;

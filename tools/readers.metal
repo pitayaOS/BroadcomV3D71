@@ -84,6 +84,8 @@ struct Two { float4 first [[color(0)]]; float4 second [[color(1)]]; };
 struct Lay { float4 second [[color(1)]]; };
 fragment Lay lay(Out i [[stage_in]]) { Lay o; o.second = float4(i.from, i.tint.z, 1); return o; }
 fragment float4 use(Out i [[stage_in]], float4 laid [[color(1)]]) { return float4(laid.rgb * i.tint.rgb, 1) * 0.5; }
+struct Three { float4 first [[color(0)]]; float4 second [[color(1)]]; float4 third [[color(2)]]; };
+fragment Three three(Out i [[stage_in]]) { return {float4(i.tint.rgb, 1), i.tint, i.tint.bgra}; }
 fragment Two both(Out i [[stage_in]]) { Two o; o.first = i.tint * 0.5; o.second = float4(i.from.yx, 0.5, 1); return o; }
 
 struct Given { texture2d<float> t [[id(0)]]; };

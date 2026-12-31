@@ -5,8 +5,11 @@ What the driver cannot do, or does not do well. Most of what it lacks is refused
 ## Speed
 
 - A large window that is dragged on a screen of 3840 x 2160 does not move smoothly: the GPU needs longer for it than one refresh of the screen.
-- On such a screen a film of 3840 x 2160 in 10 bits shows 22 to 23 of its 30 pictures a second. A film of 1920 x 1080 shows all of its 30.
-- A program can be slow when it uses a shader for the first time, as it is compiled then.
+- On such a screen a film of 3840 x 2160 in 10 bits does not show all of its 30 pictures a second. One of 1920 x 1080 shows nearly all of them in Firefox. In Safari on a sealed system, where the processor draws, it shows about a third.
+- A film that is switched to full screen begins slowly: for 5 to 6 seconds it shows some 5 to 15 pictures a second.
+- On such a screen a large window whose contents change all the time gets about 20 to 30 pictures a second under the Dock, and 30 to 60 elsewhere.
+- Screen Sharing takes a good part of the GPU while somebody watches. The desktop is slower then.
+- A program can be slow when it uses a shader for the first time, as it is compiled then. That holds for the desktop, too: ready-made programs for macOS's own shaders are not in this repository, see [Building.md](Building.md#ready-made-programs-optional). So the first minutes after installing are slower.
 - One job at a time runs on the GPU. The window server's jobs come first, but a job that has begun is not interrupted.
 - The GPU's clock always runs at the highest rate that the firmware allows.
 
@@ -41,7 +44,11 @@ These may draw or calculate wrongly, or fail:
 
 ## macOS
 
-- The driver is for macOS 26.5 (build 25F71). Do not update macOS on the Pi: whether the driver works afterwards is not known.
-- After an update the second copy of the plug-in is expected to be gone, and 3D in web pages with it; see [SystemVolume.md](SystemVolume.md).
+- The driver is for macOS 26.5 (build 25F71). It also runs on 26.7.5 (25G450). With other versions it is not known whether it works.
+- Installing macOS 26.7.5 over itself left the plug-in in `/Library/GPUBundles`. If another update takes it away, the processor draws the desktop, slowly, until you install the plug-in again; see [Using.md](Using.md#installing).
+- On a system whose volume is sealed, Safari and other programs that show web pages with WebKit draw them without the GPU: the second copy of the plug-in cannot be put there, see [SystemVolume.md](SystemVolume.md).
+- Restart the Pi after you have replaced the driver: until then a program in a sandbox may draw nothing new unless you start it again.
+- When a program ends by itself, pieces of its window can stay on the screen for about a second, until the driver has the whole screen drawn anew. Why macOS leaves them is not known.
+- HDR has not been tried.
 - The driver does not handle sleep and wake: do not let the Pi sleep.
 - The kernel extension cannot be loaded together with Apple's `IOGPUFamily`.

@@ -8,7 +8,7 @@
 # tools/profile-flags.sh: with a profile, if tools/profile.sh has put one to use. PROFILE=make: only build/compiler/plugin-counted's library.
 set -euo pipefail; cd "$(dirname "$0")/.."; root="$PWD"; . tools/profile-flags.sh
 llvm="${LLVM:-/opt/homebrew/opt/llvm}"
-files=(ahead air arguments between columns counters exact fetching fold imageblocks known lanes32 links matrices mesh narrow commands tables_function mixing old onememory own_bytes own_words pipeline printing regions roots rows sharing stitch tables_constant tiledata trips lasting turns unpack unset webs widths zeros) # compiler/*.c, all but airc.c
+files=(ahead air arguments between carried columns counters exact fetching fold imageblocks known lanes32 links matrices mesh narrow commands tables_function mixing moving old onememory own_bytes own_words pipeline printing regions roots rows same sharing still stitch tables_constant tiledata trips lasting turns unpack unset webs widths zeros) # compiler/*.c, all but airc.c
 [ -f build/mesa/flags ] || { echo "compiler.sh: run tools/shaders.sh first: Mesa is not built" >&2; exit 1; }
 # Mesa's source and its libraries for the plug-in must be of compiler/mesa.patch as it is: if they are not, nothing else says so
 patched="$(shasum -a 256 compiler/mesa.patch | cut -c1-64)"
@@ -64,8 +64,11 @@ if [ -f "$mesa/flags" ] && [ -f "$out/lib/libLLVMBitReader.a" ]; then
     # The compiler as the plug-in loads it: a library that shows nothing but pipeline.h's functions, so that its LLVM and the
     # one in Metal's own frameworks never meet. tools/build-plugin.sh puts it into the bundle.
     printf '%s\n' _v3dc_pipeline_create _v3dc_pipeline_free _v3dc_function_keys _v3dc_patches _v3dc_keep_functions _v3dc_kernel_create _v3dc_kernel_check _v3dc_kernel_width _v3dc_kernel_free _v3dc_kernel_dispatch _v3dc_unpack _v3dc_stitching _v3dc_with_layout _v3dc_description _v3dc_most_threads _v3dc_mesh_says > "$into/exports"
+    # and what it says of itself: by which making of programs, of which sources and with which profile it is (struct v3dc_made)
+    echo "$library is of the making $(/usr/bin/python3 -I tools/made.py write "$into/made.c" "$(sed -n 's#.*/\([0-9a-f]*\)\.profdata$#\1#p' <<< "${profile[0]:-}")")"
+    xcrun clang "${arch[@]}" -O2 -Icompiler -c "$into/made.c" -o "$into/made.o"
     xcrun clang++ "${arch[@]}" -dynamiclib -Wl,-dead_strip -Wl,-exported_symbols_list,"$into/exports" \
-        -install_name @loader_path/../Frameworks/libBroadcomV3D71Compiler.dylib "${shown[@]}" "$mesa"/*.a "${llvm_libs[@]}" -o "$library"
+        -install_name @loader_path/../Frameworks/libBroadcomV3D71Compiler.dylib "${shown[@]}" "$into/made.o" "$mesa"/*.a "${llvm_libs[@]}" -o "$library"
     strip -x "$library"
     /usr/bin/python3 -I tools/plainreturns.py "$library" # (no exception goes through it; tools/build-plugin.sh signs it)
     echo "$library: $(lipo -archs "$library"), $(stat -f %z "$library") bytes${profile[0]:+, ${profile[0]}}"

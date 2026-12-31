@@ -7,6 +7,7 @@
 //
 
 #import "BroadcomV3D71States.h"
+#import "BroadcomV3D71Again.h"
 #import "BroadcomV3D71Archive.h"
 #import "BroadcomV3D71Arguments.h"
 #import "BroadcomV3D71Compiler.h"
@@ -17,6 +18,7 @@
 #import "BroadcomV3D71Mesh.h"
 #import "BroadcomV3D71Pixels.h"
 #import "BroadcomV3D71RenderPass.h"
+#import <objc/runtime.h>
 #import <os/lock.h>
 #import <stdatomic.h>
 #import <time.h>
@@ -319,7 +321,7 @@ static const struct BroadcomV3D71Stream *streamsOf(const struct v3dc_pipeline *p
                 addresses[s->addressCount++] = k;
                 break;
             case V3DC_TEXTURE: case V3DC_SAMPLER: case V3DC_SAMPLER_LEVEL: case V3DC_TEXTURE_WIDTH: case V3DC_TEXTURE_HEIGHT: case V3DC_TEXTURE_DEPTH:
-            case V3DC_TEXTURE_LAYERS: case V3DC_TEXTURE_LEVELS: case V3DC_TEXTURE_SAMPLES:
+            case V3DC_TEXTURE_LAYERS: case V3DC_TEXTURE_LEVELS: case V3DC_TEXTURE_SAMPLES: case V3DC_TEXTURE_STEP: case V3DC_HANDED_STEP:
                 s->buffers |= kBroadcomV3D71StreamTextures;
                 break;
             default: // what the draw says of itself, and textures that it writes
@@ -347,7 +349,6 @@ static const struct BroadcomV3D71Stream *streamsOf(const struct v3dc_pipeline *p
     NSMapTable<NSNumber *, BroadcomV3D71Memory *> *spills; // the pipeline's: BroadcomV3D71SpillMemory()
     BroadcomV3D71KnownDraws *known;    // drawing.known
     _Atomic BOOL placed;               // in the GPU's memory
-    BOOL saidNoMemory;
 }
 @end
 
@@ -384,11 +385,8 @@ uint8_t BroadcomV3D71Touches(const struct v3dc_pipeline *programs)
     }
     @synchronized(self) {
         if (!placed && ![self placeFor:device]) {
-            if (!saidNoMemory) {
-                saidNoMemory = YES;
-                [device say:[NSString stringWithFormat:@"no memory for the programs of %s and %s: what is drawn with them is left out until there is",
-                                                       drawing.programs->vertex_name, drawing.programs->fragment_name]];
-            }
+            [device say:[NSString stringWithFormat:@"no memory for the programs of %s and %s: what is drawn with them is left out until there is",
+                                                   drawing.programs->vertex_name, drawing.programs->fragment_name]];
             return NO;
         }
         atomic_store_explicit(&placed, YES, memory_order_release);
@@ -430,6 +428,7 @@ uint8_t BroadcomV3D71Touches(const struct v3dc_pipeline *programs)
     drawing.vertexCode = (uint32_t)code.gpuAddress + at[1];
     drawing.binCode = (uint32_t)code.gpuAddress + at[2];
     drawing.pixels = BroadcomV3D71PixelsOf(programs->fragment.code, programs->fragment.instructions - programs->fragment.table_words);
+    drawing.asksItsGroup = BroadcomV3D71AsksItsGroup(programs->fragment.code, programs->fragment.instructions - programs->fragment.table_words);
     drawing.touches = BroadcomV3D71Touches(programs);
     return YES;
 }
@@ -442,6 +441,29 @@ uint8_t BroadcomV3D71Touches(const struct v3dc_pipeline *programs)
 
 @end
 
+/// In the place of programs that were not to be had for a reason that may pass
+@interface BroadcomV3D71NoProgramsYet : NSObject {
+@public
+    struct BroadcomV3D71Again again;
+}
+@end
+@implementation BroadcomV3D71NoProgramsYet
+@end
+
+/// What a whole pipeline is made of, for one that has none yet: as its maker was given it
+@interface BroadcomV3D71Unmade : NSObject {
+@public
+    struct BroadcomV3D71Again again;
+    MTLRenderPipelineDescriptor *descriptor;
+    MTLTileRenderPipelineDescriptor *tile;
+    uint8_t places[8], corners;
+    BOOL mapped, anyStart, pixels; // `mapped`: `places` counts
+    BroadcomV3D71RenderPipelineState *made; // once it went well; what is above has gone then
+}
+@end
+@implementation BroadcomV3D71Unmade
+@end
+
 enum {
     kLargeBitcode = 16384, // bytes of a fragment function from which on it is asked what decides its way
     kLargeFunction = 2048, // instructions of NIR from which on a function is compiled for the contents it is drawn with
@@ -450,11 +472,6 @@ enum {
     kLargeVertexFunction = 2048,
     kMostContents = 512,   // sets of contents for which a pipeline has programs, before the older ones go
     kMostUsed = 32,        // kinds of contents by what of them the programs depend on
-};
-
-/// What of a pipeline's contents some of its programs depend on
-struct Used {
-    struct v3dc_used fragment, vertex;
 };
 
 NSString *BroadcomV3D71WhyInNoPass(MTLRenderPipelineDescriptor *descriptor)
@@ -483,13 +500,13 @@ _Static_assert(sizeof(((struct BroadcomV3D71Drawing *)0)->attributes) / sizeof((
     BroadcomV3D71Programs *_whole;      // the programs, if they do not depend on contents
     struct v3dc_keys _keys;
     BOOL _keyed;                        // they do: _keys says on which
-    NSMutableDictionary<NSData *, id> *_byContents; // BroadcomV3D71Programs, or NSNull for contents that do not compile
+    NSMutableDictionary<NSData *, id> *_byContents; // BroadcomV3D71Programs, NSNull for contents that do not compile, or BroadcomV3D71NoProgramsYet
     NSDictionary<NSData *, id> *_older;
     // Programs are found by what they depend on, and that is known when they are made: a function whose list has one item does not look at
     // the place of the second, where a buffer that draws share has another draw's bytes. So contents are looked up once for each of these,
     // the last one that programs were found with first, with zeros for what is not in it. (Contents that are the same in what some programs
     // depend on give the same programs: the compiler's way is the same for them.)
-    struct Used _used[kMostUsed];
+    struct BroadcomV3D71Used _used[kMostUsed];
     uint32_t _usedCount;
     BroadcomV3D71Device *_ours;
     uint32_t _number;                   // gpuResourceID; 0: nobody asked
@@ -505,6 +522,36 @@ _Static_assert(sizeof(((struct BroadcomV3D71Drawing *)0)->attributes) / sizeof((
     NSUInteger _mostTileThreads;
     BOOL _threadsAreTiles;
     uint8_t _places[5];                 // `beyond`, if there are any
+    BroadcomV3D71Unmade *_unmade;       // or nil: `atLast`
+}
+
+- (BroadcomV3D71RenderPipelineState *)atLast
+{
+    return __builtin_expect(_unmade == nil, YES) ? self : [self madeAnew];
+}
+
+- (BroadcomV3D71RenderPipelineState *)madeAnew __attribute__((objc_direct))
+{
+    BroadcomV3D71Unmade *const unmade = _unmade;
+    @synchronized(unmade) { // a second encoder waits for the first one's
+        if (unmade->made == nil && BroadcomV3D71TriesNow(&unmade->again)) {
+            const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            BROADCOMV3D71_LOOKING(looking, unmade->descriptor.binaryArchives);
+            BroadcomV3D71RenderPipelineState *const made = [[BroadcomV3D71RenderPipelineState alloc] initWithDevice:_ours pipelineStateDescriptor:unmade->descriptor meshes:_meshes
+                places:unmade->mapped ? unmade->places : NULL anyStart:unmade->anyStart corners:unmade->corners pixels:unmade->pixels madeFrom:_madeFrom tile:unmade->tile];
+            if (made == nil || made->_unmade != nil) {
+                BroadcomV3D71TriesLater(&unmade->again, began); // (its maker has counted that)
+            } else {
+                unmade->made = made; // (or it is refused now, which stays so)
+                unmade->descriptor = nil;
+                unmade->tile = nil;
+                if (made.refused == nil) {
+                    BroadcomV3D71IsThere(&unmade->again, kBroadcomV3D71FailedPrograms);
+                }
+            }
+        }
+        return unmade->made ?: self;
+    }
 }
 
 - (const uint8_t *)beyond
@@ -619,9 +666,10 @@ enum { kMostTileThreads = 32 * 32 }; // Metal's largest tile
     return _keyed ? &_keys : NULL;
 }
 
-/// The programs, not in the GPU's memory yet. nil, with the reason in the log: nothing is ever drawn with them.
-- (BroadcomV3D71Programs *)load:(const struct v3dc_pipeline *)programs
+/// The programs, not in the GPU's memory yet. nil: nothing is drawn with them, and if that can `never` be the log says why.
+- (BroadcomV3D71Programs *)load:(const struct v3dc_pipeline *)programs never:(BOOL *)never
 {
+    *never = NO;
     BroadcomV3D71Device *ours = _ours;
     NSString *names = _names;
     BroadcomV3D71Programs *loaded = [BroadcomV3D71Programs new];
@@ -642,6 +690,7 @@ enum { kMostTileThreads = 32 * 32 }; // Metal's largest tile
                 : [NSString stringWithFormat:@"attribute %u has no format that the GPU reads (%lu)", attribute.location, (unsigned long)format];
             [ours say:[NSString stringWithFormat:@"nothing is drawn with the pipeline of %@: %@", names, why]];
             _refused = _refused ?: why;
+            *never = YES;
             return nil;
         }
         if (attribute.floats) { // the GPU makes floats of whole numbers, for a function that takes them so
@@ -665,6 +714,17 @@ static BOOL sameProgram(const struct v3dc_program *a, const struct v3dc_program 
     return YES;
 }
 
+/// Whether known numbers are put into a program late, where all arithmetic is settled (V3DC_LATE). NO: as before that, early, and only into a function that fast arithmetic has not changed
+static BOOL putsInLate(void)
+{
+    static BOOL late;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        late = BroadcomV3D71IsOn("V3DLATENUMBERS", "v3dlatenumbers=0");
+    });
+    return late;
+}
+
 /// Programs for known numbers beside these, which were made for any numbers with `targets`
 - (void)watch:(BroadcomV3D71Programs *)programs targets:(const struct BroadcomV3D71Targets *)targets __attribute__((objc_direct))
 {
@@ -680,6 +740,32 @@ static BOOL sameProgram(const struct v3dc_program *a, const struct v3dc_program 
     const struct BroadcomV3D71Targets same = *targets; // (what it points to the pipeline holds)
     __weak BroadcomV3D71RenderPipelineState *weak = self;
     __weak BroadcomV3D71Programs *general = programs;
+    // Programs for known numbers beside the general ones, of whose vertices' programs theirs are the same. They are its own, whatever it answers
+    const BroadcomV3D71DrawingTaker taker = ^id(const struct v3dc_pipeline *made, const struct BroadcomV3D71Drawing **drawing) {
+        BroadcomV3D71RenderPipelineState *of = weak;
+        BroadcomV3D71Programs *others = general;
+        if (of == nil || others == nil) {
+            BroadcomV3D71FreePrograms(made);
+            return nil;
+        }
+        BOOL never = NO;
+        BroadcomV3D71Programs *loaded = [of load:made never:&never];
+        if (loaded == nil || ![loaded inMemoryOf:of->_ours]) {
+            return never ? NSNull.null : nil;
+        }
+        // If the numbers change before the job runs, the general program draws after all. So what is said of this one's pixels is what is true of that: this one may do less with them, but no more
+        struct BroadcomV3D71Drawing *const its = &loaded->drawing;
+        const struct BroadcomV3D71Drawing *const those = &others->drawing;
+        if ((its->pixels & ~those->pixels) != 0 || (its->touches & ~those->touches) != 0 || (its->asksItsGroup && !those->asksItsGroup)) {
+            return NSNull.null;
+        }
+        its->pixels = those->pixels;
+        its->touches = those->touches;
+        its->asksItsGroup = those->asksItsGroup;
+        its->general = those->programs->fragment.instructions - those->programs->fragment.table_words;
+        *drawing = its;
+        return loaded;
+    };
     programs->known = [BroadcomV3D71KnownDraws of:&programs->drawing device:_ours maker:^id(const struct v3dc_known *known, uint32_t count, const struct BroadcomV3D71Drawing **drawing) {
         BroadcomV3D71RenderPipelineState *of = weak;
         BroadcomV3D71Programs *others = general;
@@ -687,41 +773,39 @@ static BOOL sameProgram(const struct v3dc_program *a, const struct v3dc_program 
             return nil;
         }
         BOOL never = NO;
-        const struct v3dc_pipeline *made = BroadcomV3D71CompileExactly(of->_ours, of->_descriptor.vertexFunction, of->_descriptor.fragmentFunction, same, known, count, &never),
-                                   *was = others->drawing.programs;
+        const struct v3dc_pipeline *was = others->drawing.programs,
+                                   *made = putsInLate() ? BroadcomV3D71CompileLate(of->_ours, of->_descriptor.vertexFunction, of->_descriptor.fragmentFunction, same, known, count, was->fragment_way, &never)
+                                       : BroadcomV3D71CompileExactly(of->_ours, of->_descriptor.vertexFunction, of->_descriptor.fragmentFunction, same, known, count, &never);
         const BOOL right = made != NULL && (count == 0 ? sameProgram(&made->fragment, &was->fragment) : sameProgram(&made->vertex, &was->vertex) && sameProgram(&made->bin, &was->bin));
         if (!right || count == 0) {
             BroadcomV3D71FreePrograms(made);
             return right ? others : made != NULL || never ? NSNull.null : nil;
         }
-        BroadcomV3D71Programs *loaded = [of load:made];
-        if (loaded == nil || ![loaded inMemoryOf:of->_ours]) {
-            return nil;
-        }
-        *drawing = &loaded->drawing;
-        return loaded;
-    }];
+        return taker(made, drawing);
+    } taker:putsInLate() ? taker : nil];
     programs->drawing.known = programs->known;
+}
+
+/// Where each piece of the contents belongs. (They are as long as the keys say: whoever has them has looked)
+- (void)pieces:(struct v3dc_known[V3DC_KEYS])pieces of:(NSData *)contents __attribute__((objc_direct))
+{
+    uint32_t at = 0;
+    for (uint32_t i = 0; i < _keys.count; i++) {
+        pieces[i] = (struct v3dc_known){.fragment = !_keys.keys[i].vertex, .buffer = _keys.keys[i].buffer, .offset = _keys.keys[i].offset,
+                                        .bytes = (const uint8_t *)contents.bytes + at, .count = _keys.keys[i].bytes};
+        at += _keys.keys[i].bytes;
+    }
 }
 
 /// The contents with zeros for what `used` has not, `used` itself, and `rest`. (Without `used`, programs that depend on a place where they
 /// found a zero would be taken for ones that do not look there.)
-- (NSData *)nameOf:(NSData *)contents used:(const struct Used *)used rest:(NSData *)rest
+- (NSData *)nameOf:(NSData *)contents used:(const struct BroadcomV3D71Used *)used rest:(NSData *)rest
 {
+    struct v3dc_known pieces[V3DC_KEYS];
+    [self pieces:pieces of:contents];
     NSMutableData *name = [NSMutableData dataWithCapacity:contents.length + sizeof(*used) + rest.length];
-    [name appendData:contents];
-    uint8_t *bytes = name.mutableBytes;
-    uint32_t bits[2] = {0, 0}; // of the fragment function's keys, and of the vertex function's
-    for (uint32_t i = 0; i < _keys.count; i++) {
-        const struct v3dc_used *of = _keys.keys[i].vertex ? &used->vertex : &used->fragment;
-        uint32_t *bit = &bits[_keys.keys[i].vertex];
-        for (uint32_t at = 0; at < _keys.keys[i].bytes; at += 4, ++*bit) {
-            if (*bit < 32 * V3DC_USED_WORDS && (of->words[*bit / 32] & 1u << *bit % 32) == 0) {
-                memset(bytes + at, 0, MIN(_keys.keys[i].bytes - at, 4));
-            }
-        }
-        bytes += _keys.keys[i].bytes;
-    }
+    name.length = contents.length;
+    BroadcomV3D71Counting(name.mutableBytes, pieces, _keys.count, used);
     [name appendBytes:used length:sizeof(*used)];
     [name appendData:rest];
     return name;
@@ -738,7 +822,7 @@ static BOOL sameProgram(const struct v3dc_program *a, const struct v3dc_program 
 }
 
 /// These are looked at first from now on. (Programs whose place in the list another takes are not found any more: made again if need be.)
-- (void)beginWith:(struct Used)used
+- (void)beginWith:(struct BroadcomV3D71Used)used
 {
     uint32_t k = 0;
     while (k < _usedCount && memcmp(&_used[k], &used, sizeof(used)) != 0) {
@@ -818,13 +902,20 @@ static BOOL sameProgram(const struct v3dc_program *a, const struct v3dc_program 
     }
     // one at a time: a second draw with the same contents waits for the first one's programs
     @synchronized(_byContents) {
+        NSData *name = contents == nil ? rest : nil; // under which they are
         id known = contents == nil ? [self programsNamed:rest] : nil;
         for (uint32_t k = 0; contents != nil && known == nil && k < _usedCount; k++) {
-            const struct Used used = _used[k];
-            known = [self programsNamed:[self nameOf:contents used:&used rest:rest]];
+            const struct BroadcomV3D71Used used = _used[k];
+            name = [self nameOf:contents used:&used rest:rest];
+            known = [self programsNamed:name];
             if (known != nil && k != 0) {
                 [self beginWith:used];
             }
+        }
+        // Those that were not to be had: now, perhaps
+        BroadcomV3D71NoProgramsYet *const missed = object_getClass(known) == BroadcomV3D71NoProgramsYet.class ? known : nil;
+        if (missed != nil) {
+            known = BroadcomV3D71TriesNow(&missed->again) ? nil : NSNull.null;
         }
         if (known == nil) {
             // Many sets of contents: those not drawn with since the last time that there were as many go. Not at once, since
@@ -834,11 +925,8 @@ static BOOL sameProgram(const struct v3dc_program *a, const struct v3dc_program 
                 [_byContents removeAllObjects];
             }
             struct v3dc_known pieces[V3DC_KEYS];
-            uint32_t at = 0;
-            for (uint32_t i = 0; contents != nil && i < _keys.count; i++) {
-                pieces[i] = (struct v3dc_known){.fragment = !_keys.keys[i].vertex, .buffer = _keys.keys[i].buffer, .offset = _keys.keys[i].offset,
-                                                .bytes = (const uint8_t *)contents.bytes + at, .count = _keys.keys[i].bytes};
-                at += _keys.keys[i].bytes;
+            if (contents != nil) {
+                [self pieces:pieces of:contents];
             }
             const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             struct BroadcomV3D71Targets targets = _targets;
@@ -858,8 +946,9 @@ static BOOL sameProgram(const struct v3dc_program *a, const struct v3dc_program 
                 memcpy(targets.imageFormats, formats.bytes, sizeof(targets.imageFormats));
             }
             BROADCOMV3D71_LOOKING(looking, _descriptor.binaryArchives);
+            BOOL never = NO;
             const struct v3dc_pipeline *programs = BroadcomV3D71Compile(_ours, _descriptor.vertexFunction, _descriptor.fragmentFunction, targets, pieces,
-                                                                        contents != nil ? _keys.count : 0, NULL);
+                                                                        contents != nil ? _keys.count : 0, NULL, &never);
             if (programs == NULL && mixes && (mixing[0].must | mixing[1].must) != 0) {
                 [_ours say:[NSString stringWithFormat:@"the pipeline of %@ has no programs for a sampler that takes the least or the greatest of the pixels, or a "
                                                       @"bicubic mix of them: nothing is drawn with it and such a sampler", _names]];
@@ -867,20 +956,32 @@ static BOOL sameProgram(const struct v3dc_program *a, const struct v3dc_program 
                 [_ours say:[NSString stringWithFormat:@"the pipeline of %@ has no programs that mix the pixels of its textures of 32-bit floats: it is drawn "
                                                       @"with the nearest pixel of each, which is not what its samplers say", _names]];
             }
-            struct Used used;
-            memset(&used, 0xff, sizeof(used)); // contents that do not compile do not say on what of them that depends
+            struct BroadcomV3D71Used used = {0};
+            memset(&used.fragment, 0xff, sizeof(used.fragment)); // contents that do not compile do not say on what of them that depends: on every word, as it is
+            memset(&used.vertex, 0xff, sizeof(used.vertex));
             if (programs != NULL) {
-                used = (struct Used){.fragment = programs->fragment_used, .vertex = programs->vertex_used};
+                used = (struct BroadcomV3D71Used){.fragment = programs->fragment_used, .vertex = programs->vertex_used};
             }
-            known = (programs != NULL ? [self load:programs] : nil) ?: [NSNull null];
+            known = programs != NULL ? [self load:programs never:&never] : nil;
             if (contents == nil) {
-                [self watch:known != [NSNull null] ? known : nil targets:&targets];
-                _byContents[rest] = known;
-            } else {
+                [self watch:known targets:&targets];
+            }
+            const BOOL there = known != nil;
+            if (there && missed != nil) {
+                BroadcomV3D71IsThere(&missed->again, kBroadcomV3D71FailedPrograms);
+            } else if (!there && !never) {
+                known = missed ?: [BroadcomV3D71NoProgramsYet new];
+                BroadcomV3D71FailedForNow(&((BroadcomV3D71NoProgramsYet *)known)->again, kBroadcomV3D71FailedPrograms, began);
+            }
+            known = known ?: [NSNull null];
+            if (contents != nil) {
                 [self beginWith:used];
                 _byContents[[self nameOf:contents used:&used rest:rest]] = known;
             }
-            if (known != [NSNull null]) {
+            if (contents == nil || missed != nil) { // (they are found by the name that the lack of them had, too)
+                _byContents[name] = known;
+            }
+            if (there) {
                 [_ours note:[NSString stringWithFormat:@"the pipeline of %@ for contents %lu: %u instructions for fragments, %llu ms", _names,
                                                       (unsigned long)_byContents.count, programs->fragment.instructions - programs->fragment.table_words,
                                                       (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1000000]];
@@ -888,7 +989,7 @@ static BOOL sameProgram(const struct v3dc_program *a, const struct v3dc_program 
         }
         // The caller gets a pointer into the object, which draws of other threads may push out of the table before it has read it: it lives
         // as long as the caller's autorelease pool
-        if (known == [NSNull null]) {
+        if (known == [NSNull null] || object_getClass(known) == BroadcomV3D71NoProgramsYet.class) {
             return NULL;
         }
         if (![(BroadcomV3D71Programs *)known inMemoryOf:_ours]) {
@@ -1390,7 +1491,7 @@ static NSString *patchesOf(BroadcomV3D71Device *device, MTLRenderPipelineDescrip
     corners = corners != 0 ? corners : _corners;
     pixels = pixels && _of == kOfDraws; // (a function of tiles has no places)
     if (places == NULL && !anyStart && corners == _corners && !pixels) {
-        return self;
+        return self.atLast;
     }
     NSMutableData *name = [NSMutableData dataWithBytes:places ?: same length:sizeof(same)];
     [name appendBytes:&anyStart length:sizeof(anyStart)];
@@ -1408,7 +1509,7 @@ static NSString *patchesOf(BroadcomV3D71Device *device, MTLRenderPipelineDescrip
                                                                     pixels:pixels madeFrom:from tile:nil];
             _mapped[name] = mapped;
         }
-        return mapped;
+        return mapped.atLast;
     }
 }
 
@@ -1433,6 +1534,8 @@ static NSString *patchesOf(BroadcomV3D71Device *device, MTLRenderPipelineDescrip
                         places:(const uint8_t *)places anyStart:(BOOL)anyStart corners:(uint8_t)corners pixels:(BOOL)inPixels madeFrom:(NSString *)madeFrom
                           tile:(MTLTileRenderPipelineDescriptor *)tile
 {
+    const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    MTLRenderPipelineDescriptor *const given = descriptor;
     NSString *lacking = nil;
     uint8_t own[8];
     if (places != NULL) {
@@ -1697,6 +1800,28 @@ static NSString *patchesOf(BroadcomV3D71Device *device, MTLRenderPipelineDescrip
         _refused = lacking;
         return self;
     }
+    // Where its programs, or what has to be known for them, are not to be had now for a reason that may pass: it draws nothing, and is made anew when it is used next. Most are not, and keep nothing for it
+    BroadcomV3D71RenderPipelineState *(^const notYet)(void) = ^{
+        BroadcomV3D71Looking *const looking = BroadcomV3D71LooksNow();
+        if (looking != nil && looking->missed) {
+            return self; // it was to come out of an archive or not at all: nobody gets it
+        }
+        BroadcomV3D71Unmade *const unmade = [BroadcomV3D71Unmade new];
+        unmade->descriptor = [given copy];
+        unmade->tile = [tile copy];
+        unmade->mapped = places != NULL;
+        if (places != NULL) {
+            memcpy(unmade->places, places, sizeof(unmade->places));
+        }
+        unmade->anyStart = anyStart;
+        unmade->corners = corners;
+        unmade->pixels = inPixels;
+        BroadcomV3D71FailedForNow(&unmade->again, kBroadcomV3D71FailedPrograms, began);
+        self->_unmade = unmade;
+        self->_keyed = NO;
+        return self;
+    };
+    BOOL never = NO;
     BroadcomV3D71Adds(ours, descriptor.vertexFunction, descriptor.fragmentFunction, _targets);
     // What a mesh function writes its own jobs write. One without a mesh has nothing to draw.
     if (meshes != nil && (!descriptor.isRasterizationEnabled || meshes.corners == 0)) {
@@ -1707,7 +1832,10 @@ static NSString *patchesOf(BroadcomV3D71Device *device, MTLRenderPipelineDescrip
     // (With linked functions the compiler alone can tell: what a function writes is asked without them.)
     if (!descriptor.isRasterizationEnabled && _vertexLinked == nil) {
         struct v3dc_keys translated = {0};
-        const BOOL known = BroadcomV3D71Keys(ours, descriptor.vertexFunction, &translated);
+        const BOOL known = BroadcomV3D71Keys(ours, descriptor.vertexFunction, &translated, &never);
+        if (!known && !never) {
+            return notYet();
+        }
         _withoutPixels = known && translated.written == 0 && !translated.writes_images;
         if (!known && translated.error[0] != 0) {
             _refused = @(translated.error);
@@ -1726,9 +1854,14 @@ static NSString *patchesOf(BroadcomV3D71Device *device, MTLRenderPipelineDescrip
         for (int f = 0; f < (meshes != nil ? 1 : 2); f++) {
             struct v3dc_keys keys;
             id<MTLFunction> function = functions[f].function;
-            if ([(id)function respondsToSelector:@selector(bitcodeData)] && ([(NSData *)[(id)function bitcodeData] length] >= kLargeBitcode || each)
-                && BroadcomV3D71Keys(ours, function, &keys) && keys.count != 0 && (keys.size >= functions[f].large || each)
-                && _keys.count + keys.count <= V3DC_KEYS) {
+            if (![(id)function respondsToSelector:@selector(bitcodeData)] || ([(NSData *)[(id)function bitcodeData] length] < kLargeBitcode && !each)) {
+                continue;
+            }
+            const BOOL known = BroadcomV3D71Keys(ours, function, &keys, &never);
+            if (!known && !never) { // (whole it would take minutes)
+                return notYet();
+            }
+            if (known && keys.count != 0 && (keys.size >= functions[f].large || each) && _keys.count + keys.count <= V3DC_KEYS) {
                 memcpy(&_keys.keys[_keys.count], keys.keys, keys.count * sizeof(keys.keys[0]));
                 _keys.count += keys.count;
                 _keys.size += keys.size;
@@ -1748,7 +1881,11 @@ static NSString *patchesOf(BroadcomV3D71Device *device, MTLRenderPipelineDescrip
         BOOL whole = NO, images = NO;
         for (int f = 0; f < 2; f++) {
             all = (struct v3dc_keys){0};
-            if (both[f] != nil && BroadcomV3D71Keys(ours, both[f], &all)) {
+            const BOOL known = both[f] != nil && BroadcomV3D71Keys(ours, both[f], &all, &never);
+            if (both[f] != nil && !known && !never) {
+                return notYet();
+            }
+            if (known) {
                 written[f] = all.written;
                 if (f == 0) {
                     [self takesBeyond:all.beyond descriptor:descriptor];
@@ -1784,7 +1921,10 @@ static NSString *patchesOf(BroadcomV3D71Device *device, MTLRenderPipelineDescrip
         _keyed = NO;
     }
     NSString *why = nil;
-    const struct v3dc_pipeline *programs = BroadcomV3D71Compile(ours, descriptor.vertexFunction, fragment, _targets, NULL, 0, &why);
+    const struct v3dc_pipeline *programs = BroadcomV3D71Compile(ours, descriptor.vertexFunction, fragment, _targets, NULL, 0, &why, &never);
+    if (programs == NULL && !never) {
+        return notYet();
+    }
     _refused = why;
     if (programs != NULL) {
         [self takesBeyond:programs->vertex_beyond descriptor:descriptor];
@@ -1793,7 +1933,10 @@ static NSString *patchesOf(BroadcomV3D71Device *device, MTLRenderPipelineDescrip
         _stencil = (enum v3dc_stencil)programs->stencil;
         _stencilValue = programs->stencil_value;
     }
-    _whole = programs != NULL ? [self load:programs] : nil;
+    _whole = programs != NULL ? [self load:programs never:&never] : nil;
+    if (_whole == nil && !never) {
+        return notYet();
+    }
     [self watch:_whole targets:&_targets];
     [_whole inMemoryOf:ours]; // or at the first draw that finds memory
     return self;

@@ -48,7 +48,8 @@ struct BroadcomV3D71PerfPass {
 /// Whether the last -sampled: of this thread that made none had no memory for it
 BOOL BroadcomV3D71CopyLacksMemory(void);
 BOOL BroadcomV3D71PerfWanted(void);
-/// 0: nobody wants to know. 1: the lines go to the system's log. 2 (V3DPERF=2, v3dperf=2): and through the kext to the kernel's, with v3dlog=1: for a program whose sandbox keeps it from the first
+/// 0: nobody wants to know. 1: the lines go to the system's log. 2 (V3DPERF=2, v3dperf=2): and through the kext to the kernel's, with v3dlog=1: for a program whose sandbox keeps it from the first.
+/// 3 (V3DPERF=3, v3dperf=3): nothing is measured, and BroadcomV3D71PerfWanted() says NO, but /var/tmp/v3dpicture is looked for: for the times of BroadcomV3D71Pace.h without all of this in them
 int BroadcomV3D71PerfWay(void);
 void BroadcomV3D71PerfCount(id<MTLTexture> into, const struct BroadcomV3D71PerfPass *pass);
 
@@ -126,6 +127,9 @@ enum { kBroadcomV3D71MostSampledPixels = 16384, kBroadcomV3D71MostLevels = 13 };
 // more levels, so of a texture that has 14 or 15 it is shown 13: what is missing are its last ones, of 2 x 2 pixels at most
 
 @interface BroadcomV3D71Texture : _MTLResource <MTLTexture>
+
+/// Whether its surface is one that the display shows: WindowServer names them "CA Framebuffer"
+@property (readonly, nonatomic) BOOL isOfDisplay;
 
 /// The bytes that a texture takes whose first level has lines of `bytesPerRow` bytes (0: no more than the pixels need).
 /// 0: it cannot be made.
@@ -242,6 +246,8 @@ enum { kBroadcomV3D71MostSampledPixels = 16384, kBroadcomV3D71MostLevels = 13 };
 - (BOOL)updateSampled; // YES: the copy was made anew
 /// The same for a job that reads nothing outside of these cells: what the copy lacks elsewhere it goes on lacking, if this is a texture as below. NULL: it may read all
 - (BOOL)updateSampledIn:(const struct BroadcomV3D71Cells *)cells;
+/// About how many bytes that would bring into the copy now, for who leaves it. 0: the copy is as the texture is
+- (uint64_t)oldBytesIn:(const struct BroadcomV3D71Cells *)cells;
 
 // A copy into which a pass did not store what it drew, or stored more than the texture has: BroadcomV3D71Together.h.
 /// Whether it can be noted of its copy which cells are not the texture's pixels: one level and one slice, each pixel as the copy has it
@@ -254,6 +260,9 @@ enum { kBroadcomV3D71MostSampledPixels = 16384, kBroadcomV3D71MostLevels = 13 };
 - (BOOL)isJustLevel:(NSUInteger)level slice:(NSUInteger)slice of:(BroadcomV3D71Texture *)target;
 /// Whether its memory is its own and its views': no buffer, heap or surface has it too
 @property (readonly, nonatomic) BOOL hasMemoryAlone;
+/// Passes that wait sample its copy as it is now, and something else is about to be drawn over the texture's bytes; or they wait no longer. Until then nobody makes the copy anew, and it goes on counting as old: who
+/// samples the texture on another thread meanwhile finds what was there before. Beginning, it returns when nobody makes the copy any more: who does so by the old bytes would come after the new ones. Always both
+- (void)keepsCopy:(BOOL)begins;
 /// Whether a job that samples it now finds its copy as it is, and nothing is written there
 @property (readonly, nonatomic) BOOL copyIsCurrent;
 /// Before a pass that draws into the texture, which needs nothing of the copy: what is old there counts as lacking from here on, and is made right only for who reads it. NO: there is no memory
@@ -275,6 +284,9 @@ enum { kBroadcomV3D71MostSampledPixels = 16384, kBroadcomV3D71MostLevels = 13 };
 - (void)bufferEnds;
 /// The copy, if there is one, for tools
 @property (readonly, nonatomic) BroadcomV3D71Memory *sampledMemory;
+/// For tools: what lookups find in this texture's first level and slice, row after row with nothing between them, out of the copy as it is now; the texture's own rows are not looked at. `state`: how the
+/// copy stands to them. Nil: there is no copy
+- (NSData *)sampledPixels:(NSString *__autoreleasing *)state;
 /// The GPU samples the texture's own memory, which is `sampledMemory` then, and there is never a copy: a buffer's elements, and four samples
 /// for a pixel, which are in the GPU's own order already
 @property (readonly, nonatomic) BOOL sampledInPlace;
@@ -287,11 +299,38 @@ enum { kBroadcomV3D71MostSampledPixels = 16384, kBroadcomV3D71MostLevels = 13 };
 - (BOOL)liesInRows:(struct BroadcomV3D71Picture *)rows;
 /// A kernel has stored into its rows
 - (void)rowsWritten;
+/// What its pixels are now, all levels and slices, as a number: the same one again means the same pixels. All textures of the process share these numbers, none is ever given for anything else, and a view has its
+/// parent's, whatever its format, level and slice: they are not in it. 0: that is not known now, as something writes there or may do so without telling (a buffer's texture always, a heap's below a buffer, a surface
+/// that is open for writing).
+/// A write renews it when it has run, not when it is encoded, and until then the number is 0. So a job asks when its turn has come: for a pass that waits for the next one that is when it gets ready, and what it
+/// samples stays for it as it was then. Who reads out of turn, on a thread of his own, asks before he reads or has a copy made, and again after it: the same number twice, and he has read that. It waits for nobody,
+/// makes no copy and brings no rows.
+@property (readonly, nonatomic) uint64_t contentsNumber;
+/// The processor or a job writes there from here on; or it has done so, and has said what changed. Always both
+- (void)writes:(BOOL)begins;
+/// Passes into it wait for the next one from here on, or do so no longer: a job between them comes after them, and they have not drawn. Always both
+- (void)waits:(BOOL)begins;
+/// The same for as long as the block goes that this stands in
+#define BROADCOMV3D71_WRITES_INTO(texture) \
+    __attribute__((cleanup(BroadcomV3D71WriteEnds), unused)) BroadcomV3D71Texture *const writtenHere = (texture); \
+    [writtenHere writes:YES]
+
 /// What it was cut from, which then lives as long. A heap gets the bytes back when the texture goes.
 - (void)cutFromBuffer:(BroadcomV3D71Buffer *)buffer;
 - (void)cutFromHeap:(BroadcomV3D71Heap *)heap;
 
 @end
 
+static inline void BroadcomV3D71WriteEnds(BroadcomV3D71Texture *const *texture)
+{
+    [*texture writes:NO];
+}
+
+/// For tools/fill.m: how many copies of what another program drew into a surface the GPU has made, and how many it has not, by the reasons in fills(). V3DPERF=1 begins at 0 with each of its lines
+void BroadcomV3D71FillCounts(uint64_t counts[10]);
+/// How many surfaces got an address for that, and how many gave theirs back for another. The same
+void BroadcomV3D71AddressCounts(uint64_t counts[2]);
+/// For tools/uploads.m: how many bytes the processor has brought from copies back into rows since the program began, as somebody needed these
+void BroadcomV3D71RowsBrought(uint64_t counts[1]);
 /// Whether pictures go past a texture's rows (v3dstraight=0: they do not)
 BOOL BroadcomV3D71GoesPastRows(void);

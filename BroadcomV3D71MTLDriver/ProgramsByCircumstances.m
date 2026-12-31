@@ -53,7 +53,8 @@ static CFHashCode keyHash(const void *key)
     id program;                // kept by us
     __weak id released;        // not kept any more, but perhaps by somebody else
     BOOL isNil;                // `make` gave nil
-    dispatch_group_t making;   // while `make` runs
+    BOOL making;               // while `make` runs, in the thread that has `maker`
+    os_unfair_lock maker;      // whoever wants the program meanwhile waits for this one, and so lends its owner his priority
     NSUInteger waiting;        // threads that will read the answer once it is there
     uint64_t lastUse;
 }
@@ -113,11 +114,13 @@ static CFHashCode keyHash(const void *key)
         memcpy(copy, circumstances, length);
         entry->key = (Circumstances){ copy, length, key.hash };
         CFDictionarySetValue(_entries, &entry->key, (__bridge const void *)entry);
-    } else if (entry->making != nil) {
-        const dispatch_group_t making = entry->making;
+    } else if (entry->making) {
         entry->waiting++;
         os_unfair_lock_unlock(&_lock);
-        dispatch_group_wait(making, DISPATCH_TIME_FOREVER);
+        // Not a group, a semaphore or a condition: these have no owner whom macOS could give the rank of the one that waits. A thread that draws stood 3 to 4 s for a program of 0.4 s when a thread in
+        // the background was making it and all processors were busy (tools/lends.sh)
+        os_unfair_lock_lock(&entry->maker);
+        os_unfair_lock_unlock(&entry->maker);
         os_unfair_lock_lock(&_lock);
         entry->waiting--;
         const id program = entry->program;
@@ -141,15 +144,15 @@ static CFHashCode keyHash(const void *key)
         // It was let go of, and nobody has it any more.
     }
 
-    const dispatch_group_t making = dispatch_group_create();
-    dispatch_group_enter(making);
-    entry->making = making;
+    // (free, or for a moment with somebody who has just waited for the last one: he asks for no other lock with it)
+    os_unfair_lock_lock(&entry->maker);
+    entry->making = YES;
     os_unfair_lock_unlock(&_lock);
 
     const id program = make();
 
     os_unfair_lock_lock(&_lock);
-    entry->making = nil;
+    entry->making = NO;
     entry->program = program;
     entry->isNil = program == nil;
     entry->lastUse = ++_uses;
@@ -157,7 +160,7 @@ static CFHashCode keyHash(const void *key)
     _last = entry;
     const id gone = [self letGo];
     os_unfair_lock_unlock(&_lock);
-    dispatch_group_leave(making);
+    os_unfair_lock_unlock(&entry->maker);
     (void)gone; // Only here, without the lock: the end of a program may take long, or ask us something.
     return program;
 }
@@ -191,7 +194,7 @@ static CFHashCode keyHash(const void *key)
     // Entries whose program is no more
     for (CFIndex i = 0; i < count; i++) {
         ProgramEntry *entry = (__bridge ProgramEntry *)all[i];
-        if (entry->program == nil && !entry->isNil && entry->making == nil && entry->waiting == 0 && entry->released == nil) {
+        if (entry->program == nil && !entry->isNil && !entry->making && entry->waiting == 0 && entry->released == nil) {
             if (_last == entry) {
                 _last = nil;
             }

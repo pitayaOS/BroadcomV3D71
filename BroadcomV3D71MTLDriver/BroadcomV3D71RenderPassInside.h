@@ -16,6 +16,7 @@
 #import "BroadcomV3D71Buffer.h"
 #import "BroadcomV3D71Compiler.h"
 #include "BroadcomV3D71Covered.h"
+#include "BroadcomV3D71Hidden.h"
 #import "BroadcomV3D71Drawn.h"
 #import "BroadcomV3D71Heap.h"
 #import "BroadcomV3D71KnownDraws.h"
@@ -186,6 +187,7 @@ struct Pass {
     BOOL samples2;                       // the program's: two of the GPU's four are one of them
     uint32_t layers;                      // that the pass draws into: 1, or the descriptor's renderTargetArrayLength
     uint32_t tileWidth, tileHeight;
+    BOOL halves;                          // tiles of half that size: while one is stored the GPU draws into the other half of its memory (inHalves())
     // The tiles that the program knows, which are not the GPU's: its functions of tiles, and what fragments ask of theirs, go by these. (All that they say is worked out from a
     // pixel's place.) As the descriptor says it, or 32 x 32; 0: of a size that Metal does not have, and a function that asks is not drawn with
     uint32_t metalWidth, metalHeight;
@@ -198,6 +200,15 @@ struct Pass {
     // and all if one's are not known; how many draws there were (for V3DPERF), and the attachments that were left out as nothing touched them (dropsIdleColours)
     uint32_t written, given, draws, dropped;
     enum { kNoWay, kNearer, kFarther } way;
+};
+
+/// Lines of a pass's pictures: those of the tiles that a job's lists name, by whole tiles. The kext leaves out some of these tiles, and adds none
+struct TileRows {
+    uint32_t first, end;
+};
+/// And where they are for the GPU
+struct Bytes {
+    uint64_t first, end;
 };
 
 /// A picture whose copy for sampling lacks some of its cells
@@ -242,15 +253,25 @@ void BroadcomV3D71PutClip(uint8_t *at, struct Clip clip);
 BOOL BroadcomV3D71KeepsBits(const struct Target *target);
 /// The same, and no draw sees in the tile what the memory has not: a red picture has no alpha there, and a function that reads the tile finds what the last one wrote
 BOOL BroadcomV3D71KeepsAll(const struct Target *target);
+/// Whether the GPU can make a texture's copy for sampling out of the texture, by its format: to be asked before the texture's memory gets an address for the GPU for that alone
+BOOL BroadcomV3D71CanBring(BroadcomV3D71Texture *texture);
 /// A pass without a draw that makes these cells of a texture's copy for sampling out of the texture, by who has the copy's _making. Nil: the GPU cannot do that
 BroadcomV3D71Job *BroadcomV3D71JobBringing(BroadcomV3D71Device *device, BroadcomV3D71Texture *texture, const struct BroadcomV3D71Cells *cells);
 
 /// What the draws of a pass reach of its pixels, as far as it is known just before the GPU draws them (BroadcomV3D71Covered.h). Only a pass that loads a colour has it.
 enum { kMostReaches = 64, kMostBoxes = 128, kTilesForAVertex = 16 };
+/// Beyond that, vertices of draws of plain colour that may be hidden (struct Put): one for so many areas of 64 x 64 that a later draw covers, and no more than these
+enum { kAreasForAVertex = 4, kMostForHidden = 96 };
 struct Covers {
     struct BroadcomV3D71Box boxes[kMostBoxes];
     uint32_t count;
     BOOL all;                             // no draw reaches a pixel that is in none of them
+};
+/// What BroadcomV3D71Boxes() said of one of a job's `reaches`, once somebody has asked
+struct Found {
+    struct BroadcomV3D71Box *boxes;
+    uint8_t count;
+    BOOL known;
 };
 
 @class BroadcomV3D71LookingDraw;
@@ -271,6 +292,26 @@ const uint8_t *BroadcomV3D71LookedAt(void *looks, uint32_t address, uint32_t byt
 struct Clip {
     uint8_t *at;
     uint32_t left, top, right, bottom;
+};
+
+/// The commands of a draw in the binner's list, beside its BroadcomV3D71Reach: for the job to leave them out, or to draw it through windows (BroadcomV3D71Hidden.h)
+struct Put {
+    uint8_t *vertices;        // V3D71_BASE_VERTEX_BASE_INSTANCE, or NULL: it has none
+    uint8_t *primitives;      // the command that draws. (Between the two may be one that names the indices, which holds for later draws too)
+    uint8_t *names;           // kNamesBytes that name its programs, or NULL: it has those that the draw before it had
+    uint32_t after;           // the GPU's address of what follows the primitives
+    uint8_t bytes;            // of the primitives
+    BOOL spares, whole, reads, unknown; // as struct BroadcomV3D71Layer has them
+    BOOL plain;               // its function samples nothing
+    BOOL needed;              // a draw that is not noted here has the same programs
+    BOOL ends;                // the next draw is another pass's, which tells everything anew
+    uint16_t instructions;
+};
+
+/// A texture that one of these draws samples, by any of its programs
+struct PutSample {
+    uint32_t draw;            // its place among them
+    __unsafe_unretained BroadcomV3D71Texture *texture; // which the pass keeps
 };
 
 /// Load or store a picture: its address, and how it is in memory
@@ -315,10 +356,21 @@ struct BaseWord {
     struct Pass _inFrame;         // the same, with the frame that the GPU is told of: framed()
     NSData *_covers;              // struct Covers, once it is known, or nil
     NSData *_named;               // struct Named of a pass that keeps the tiles that are not in it: what it draws, or nil
+    struct TileRows _rows;            // what the lists load and store, as they were written last
     NSError * (^_block)(void);    // a job for the CPU is only this
     BOOL _withoutPictures;        // -dumpWithoutPictures
+    uint32_t _tile[2];            // a tile's size, as long as it is not halved
+    NSMutableData *_hidden;       // struct Hid: what is not drawn of the draws, as long as the job runs. Or nil
+    uint32_t _leftOut, _cut;      // how many are left out, how many drawn through windows, and pixels that need no colour by that
+    uint64_t _sparedPixels;
+    NSMutableData *_unseen;       // a BOOL for each of `puts`: it is left out. Nil: none is
 @package // for passes that are drawn together (BroadcomV3D71Together.h)
-    BOOL _isReady;                // what it samples is there already, as it was when its turn came: -drawPass leaves that alone
+    BOOL _isReady;                // what it samples is there already, as it was when its turn came: -drawPass leaves that alone. But for:
+    // Textures whose copies for sampling are not made yet, as all draws that sample them may turn out to be hidden: that is known when the job runs in which they are drawn. Nobody has drawn into
+    // them since the job's turn came: before that they are made (-getsCopyOf:). What is still here after such a job was not made, and its copy counts as old. Nil: none
+    NSMutableArray<BroadcomV3D71Texture *> *_unmade;
+    NSArray<BroadcomV3D71Job *> *_partsUnmade; // of one that is made of others: these, and for each the place of its first draw in `puts` (uint32_t)
+    NSData *_firstPuts;
     NSError *_lateFailed;
     BOOL _together;               // it is made of the lists of others
     uint32_t _parts;              // and of how many
@@ -331,6 +383,11 @@ struct BaseWord {
     __unsafe_unretained BroadcomV3D71Copy *_isAhead; // a copy that has what the job reads of it already, and that is not to be made again
     BOOL _brings;                 // it is one of BroadcomV3D71JobBringing()
     BOOL _undrawn;                // it failed before the GPU drew anything, for want of memory for the tiles' lists
+    BOOL _marked;                 // it runs, and what it writes has -writes:YES
+    // Of a pass that may be drawn together with others: what was found of each of its `reaches`, as the plan, what is drawn early and the job that draws them all follow the same vertices. NULL: nobody has asked
+    struct Found *_found;
+    NSUInteger _foundCount;
+    NSArray<BroadcomV3D71Job *> *_foundIn; // of a job that is made of others: these, whose `reaches` it has one after the other
 }
 /// The draws whose programs were made for what buffers held, the draws of patches, which are divided when the job runs, and, if there are any
 /// of either, the encoder that made them: it can make the commands of the first anew, and makes those of the others
@@ -366,6 +423,10 @@ struct BaseWord {
 /// The first draws of a pass that loads a colour (struct BroadcomV3D71Reach), of which the job sees before it runs what they cover, or nil; and whether these are all of them
 @property (nonatomic) NSData *reaches;
 @property (nonatomic) BOOL reachesAll;
+/// Of the same draws where their commands are (struct Put), or nil
+@property (nonatomic) NSData *puts;
+/// What these sample (struct PutSample), if they are all of its draws, or nil
+@property (nonatomic) NSData *putSamples;
 /// Its draws that sample something, if somebody wants to know what they read (BroadcomV3D71LookingDraw.h), or nil
 @property (nonatomic) NSArray<BroadcomV3D71LookingDraw *> *looking;
 /// Whether these are all of its draws that do. NO: a list of commands, patches, a part of a parallel pass or meshes may read what nobody asked about
@@ -390,8 +451,15 @@ struct BaseWord {
 @property (nonatomic) NSArray<BroadcomV3D71Asks *> *asks;
 /// Makes those of its commands that go by what is in memory now. All jobs before this one that write buffers have run
 - (NSError *)makesWhatIsLate;
-/// That, and what it samples and draws into as it is now; -run leaves all this alone then
+/// That, and what it samples and draws into as it is now; -run leaves all this alone then. The copies that may turn out to be needed by nobody wait (_unmade)
 - (NSError *)getsReady;
+/// Whether the copy of a texture waits; and it is made now, as somebody is about to draw into the texture. Or all that wait, for a job that leaves out none of its draws
+- (BOOL)lacksCopyOf:(BroadcomV3D71Texture *)texture;
+- (void)getsCopyOf:(BroadcomV3D71Texture *)texture;
+- (void)getsAllCopies;
+/// Adds the cells that its draws reach, as their vertices say, until `enough` of them are among `others` (NULL: until there are so many). It follows no more than so many vertices that nobody has followed
+/// yet, and takes those off. For a job whose turn has come, or that could run now as well as when it does. NO: these are not all; of some draws it is not known, or it was enough
+- (BOOL)addsReached:(struct BroadcomV3D71Cells *)cells among:(const struct BroadcomV3D71Cells *)others until:(double)enough following:(uint32_t *)vertices;
 /// It does not store what it draws into this colour's copy for sampling. Its lists are written anew
 - (void)leavesOutCopy:(uint32_t)colour of:(BroadcomV3D71Texture *)texture;
 /// For V3DPICTURE, of a job that has run: how much it drew
@@ -682,6 +750,8 @@ struct KnownTexture {
     BOOL wide;                // what it gives back is 32 bits a channel (NO also for one that cannot be sampled)
     BOOL unmixed;             // and the texture unit gives the nearest of its pixels, whatever the sampler says (NO likewise)
     BOOL other;               // its channels are not 8 bits that say 0 to 1 (NO likewise)
+    BOOL halves;              // they are floats of 16 bits or less, and it is no cube: BroadcomV3D71MixingOf() (NO likewise)
+    BOOL mixed;               // the texture unit mixes its pixels, and it is no cube: V3DC_HANDED_STEP (NO likewise)
     BOOL packed;              // `record` is there, made for `how`
     uint32_t how;             // knownHow()
     uint32_t address;         // where the GPU has the record
@@ -932,7 +1002,15 @@ enum Told {
     struct Clip _clips[kMostReaches]; // the windows that are told in the list since then, and how many: there may be more
     uint32_t _clipCount;
     uint32_t _drawsPut;       // how many there were in all, and what else draws: a list of commands, a draw of patches
-    BOOL _readsTile;          // one of them until now read what the tile holds, or it is not known yet whether it does: what is drawn after it covers nothing for it
+    struct Put _puts[kMostReaches]; // of the draws in _reaches, one for each
+    uint32_t _putCount;
+    int _hidesHow;            // 1 more than what hides() said at its first draw, or 0: for all of its draws, as "pace hidden=0" may change it at any moment
+    BOOL _putsLack;           // something was drawn before the first of them
+    NSMutableData *_putSamples; // BroadcomV3D71Job.putSamples
+    BOOL _samplesLack;        // there was a draw that is not among them and samples something, or of which that is not known
+    uint32_t _drawsKnown;     // _drawsPut at the last draw that was told to notesReach(): more by now, and something else has drawn
+    uint8_t *_verticesAt, *_primitivesAt, *_namesAt; // struct Put's, of the draw that is made now
+    BOOL _readsTile;          // one of them until now read what the tile holds, or it is not known yet whether it does: the tiles are loaded for it, whatever is drawn after it
     uint8_t _stateChanged;    // since the binner's list was last told: enum Told
     struct Varyings _varyings; // as the list was last told
     // What is drawn: the binner's list, and what it refers to, in pieces of memory that the GPU has

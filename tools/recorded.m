@@ -10,16 +10,18 @@
 //  recorded <functions, tools/recorded.metal> <scenes> <rounds>    a line for each picture: a number for the screen's pixels, and one for all others that somebody can read then
 //  OBJECTS=same: one texture for each place in a heap; else a new one each time that something else is drawn there, as WindowServer has it. SHIFT=<pixels>: what is on the screen moves by so much a round.
 //  FLIGHT=<n>: so many command buffers are on their way at a time. READCOPY=<n>: in each n-th round the screen is sampled as a whole after each picture. TIMES=1: instead of numbers what the processor
-//  took to encode and to run each; with V3DSOFTBREAK=5, where the GPU does nothing.
+//  took to encode and to run each, 2: how many instructions; with V3DSOFTBREAK=5, where the GPU does nothing.
 //
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <dlfcn.h>
+#import <libproc.h>
 #import <mach-o/dyld.h>
 #import <simd/simd.h>
 
-enum { kMostQuads = 64, kVertexBytes = 16 << 20 };
+enum { kMostQuads = 64 };
+static NSUInteger gVertexBytes = 16 << 20; // for the vertices of one picture. VERTEXBYTES=<n>: for a told picture's files, which have buffers of up to 1 MB
 struct Corner { simd_float2 at, from[3]; simd_float4 tint; };
 
 static id<MTLDevice> gDevice;
@@ -27,7 +29,12 @@ static id<MTLLibrary> gLibrary;
 static id<MTLHeap> gHeap;
 
 static int number(const char *name, int otherwise) { return getenv(name) != NULL ? atoi(getenv(name)) : otherwise; }
-static uint64_t cpu(void) { return clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID); }
+/// Nanoseconds of the processor, or with TIMES=2 its instructions, which are the same whatever else this Mac does
+static uint64_t cpu(void)
+{
+    struct rusage_info_v4 now = {0};
+    return number("TIMES", 0) != 2 ? clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) : proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&now) == 0 ? now.ri_instructions : 0;
+}
 
 #pragma mark Textures
 
@@ -66,7 +73,7 @@ static id<MTLTexture> made(Picture *p, NSUInteger width, NSUInteger height)
     id<MTLTexture> texture = nil;
     if (p->screen >= 0) {
         IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth: @(width), (id)kIOSurfaceHeight: @(height), (id)kIOSurfaceBytesPerElement: @4,
-                                                                          (id)kIOSurfaceBytesPerRow: @((width * 4 + 63) / 64 * 64), (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')});
+                                                                          (id)kIOSurfaceBytesPerRow: @((width * 4 + 63) / 64 * 64), (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA'), (id)kIOSurfaceName: @"CA Framebuffer"}); // (by which BroadcomV3D71Pace.h knows a picture)
         texture = [gDevice newTextureWithDescriptor:d iosurface:surface plane:0];
         CFRelease(surface);
     } else {
@@ -153,6 +160,17 @@ static id<MTLRenderPipelineState> pipelineOf(char kind, int textures, BOOL wave,
     return all[key];
 }
 
+/// Where the driver found the corners of a draw, in 64ths of a pixel (tools/jobcorners.py), in the place of `boxes`. What it samples goes with the place, as in the box that the corner's six have
+static void placed(struct Corner *c, const int *corners, int count, const int *boxes, int quads, float width, float height)
+{
+    for (int k = 0; k < count; k++) {
+        const float x = (float)corners[2 * k] / 64, y = (float)corners[2 * k + 1] / 64;
+        const int *box = &boxes[4 * MIN(k / 6, quads - 1)];
+        c[k].at = (simd_float2){x / width * 2 - 1, 1 - y / height * 2};
+        c[k].tint = (simd_float4){(x - (float)box[0]) / (float)MAX(box[2] - box[0], 1), (y - (float)box[1]) / (float)MAX(box[3] - box[1], 1), (float)(k % 6) / 6, 0.7f};
+    }
+}
+
 /// Six corners of a box in pixels: the first is left and top
 static void corners(struct Corner *c, const int box[4], float width, float height, simd_float4 tint)
 {
@@ -200,6 +218,20 @@ static uint64_t sampled(id<MTLCommandQueue> queue, id<MTLTexture> screen, id<MTL
     return numberOf(got);
 }
 
+/// WAITS=<n>, with the lines going into a file: until so many told pictures have come to their end there, a minute at most. A picture's lines are said one after the other, long after it was drawn
+static void waits(int many)
+{
+    char path[PATH_MAX];
+    for (int k = 0; many > 0 && k < 600 && fcntl(STDERR_FILENO, F_GETPATH, path) == 0; k++) {
+        usleep(100000);
+        NSData *const said = [NSData dataWithContentsOfFile:@(path)];
+        NSString *const text = [[NSString alloc] initWithData:said ?: [NSData data] encoding:NSISOLatin1StringEncoding];
+        if ([text componentsSeparatedByString:@" END\n"].count > (NSUInteger)many) {
+            return;
+        }
+    }
+}
+
 #pragma mark Scenes
 
 int main(int argc, char **argv)
@@ -228,11 +260,12 @@ int main(int argc, char **argv)
         id<MTLSamplerState> linear = [gDevice newSamplerStateWithDescriptor:s];
         s.mipFilter = MTLSamplerMipFilterLinear;
         id<MTLSamplerState> levels = [gDevice newSamplerStateWithDescriptor:s];
+        gVertexBytes = (NSUInteger)number("VERTEXBYTES", (int)gVertexBytes);
         const BOOL same = getenv("OBJECTS") != NULL && strcmp(getenv("OBJECTS"), "same") == 0, times = number("TIMES", 0) != 0;
         const int shift = number("SHIFT", 0), flight = MAX(number("FLIGHT", 1), 1), copies = number("READCOPY", 0);
         NSMutableArray<id<MTLBuffer>> *vertices = [NSMutableArray array];
         for (int i = 0; i < flight; i++) {
-            [vertices addObject:[gDevice newBufferWithLength:kVertexBytes options:MTLResourceStorageModeShared]];
+            [vertices addObject:[gDevice newBufferWithLength:gVertexBytes options:MTLResourceStorageModeShared]];
         }
         NSMutableDictionary<NSNumber *, id<MTLTexture>> *screens = [NSMutableDictionary dictionary];
         NSMutableDictionary<NSString *, id<MTLTexture>> *kept = [NSMutableDictionary dictionary]; // with TIMES: what a picture samples has been there for long
@@ -247,15 +280,18 @@ int main(int argc, char **argv)
         BOOL laid = NO; // the second colour is there
         int level = 0, width = 0, height = 0, draws = 0, pictures = 0, failed = 0;
         NSUInteger used = 0;
+        NSData *real = nil; // the corners of the next draw, if they are known
+        BOOL strip = NO;
         uint64_t began = 0;
         const int rounds = atoi(argv[3]);
         for (int round = 0; round < rounds; round++) {
             for (NSString *line in lines) {
                 @autoreleasepool {
                     NSArray<NSString *> *words = [line componentsSeparatedByString:@" "];
-                    int n[1024], count = 0;
-                    for (NSUInteger i = 1; i < words.count && count < 1024; i++) {
-                        n[count++] = words[i].intValue;
+                    NSMutableData *const numbers = [NSMutableData dataWithLength:(words.count + 1) * sizeof(int)];
+                    int *const n = numbers.mutableBytes;
+                    for (NSUInteger i = 1; i < words.count; i++) {
+                        n[i - 1] = words[i].intValue;
                     }
                     if ([words[0] isEqual:@"PICTURE"]) {
                         name = words[1];
@@ -313,6 +349,9 @@ int main(int argc, char **argv)
                         const simd_float4 by = {1.5f / 3840, 0.5f / 2160, -0.5f / 3840, 1.5f / 2160};
                         [encoder setVertexBuffer:own offset:0 atIndex:0];
                         [encoder setFragmentBytes:&by length:sizeof(by) atIndex:0];
+                    } else if ([words[0] isEqual:@"CORNERS"]) {
+                        strip = n[0] != 0;
+                        real = [NSData dataWithBytes:&n[2] length:(NSUInteger)n[1] * 2 * sizeof(int)];
                     } else if ([words[0] isEqual:@"DRAW"]) {
                         char kind = (char)[words[1] characterAtIndex:0];
                         const int *window = &n[3], quads = MIN(n[7], kMostQuads), *boxes = &n[8], *rest = boxes + 4 * n[7], textures = *rest++;
@@ -320,7 +359,9 @@ int main(int argc, char **argv)
                         const int moves = into->screen >= 0 ? shift * round : 0;
                         const int left = MIN(window[0] > 0 || window[2] < width ? window[0] + moves : 0, width - 1), top = MIN(window[1], height - 1);
                         const int right = MIN(window[2] + moves, width), bottom = MIN(window[3], height);
-                        if (window[2] <= window[0] || window[3] <= window[1] || used + (NSUInteger)quads * 6 * sizeof(struct Corner) + 256 > kVertexBytes) {
+                        const int many = MAX(quads * 6, (int)(real.length / 2 / sizeof(int)));
+                        if (window[2] <= window[0] || window[3] <= window[1] || used + (NSUInteger)many * sizeof(struct Corner) + 256 > gVertexBytes) {
+                            real = nil;
                             continue;
                         }
                         struct Corner *c = (struct Corner *)((uint8_t *)own.contents + used);
@@ -350,9 +391,25 @@ int main(int argc, char **argv)
                         [encoder setFragmentSamplerState:several ? levels : linear atIndex:0];
                         [encoder setRenderPipelineState:pipelineOf(kind, kind == 'c' ? 0 : textures, n[1] != 0, n[2] != 0, into->format, second, laid && kind == 't')];
                         laid |= kind == 'c';
+                        if (real != nil) {
+                            struct Corner box[6 * kMostQuads];
+                            memcpy(box, c, (NSUInteger)quads * 6 * sizeof(*c));
+                            const int there = (int)(real.length / 2 / sizeof(int));
+                            placed(c, real.bytes, there, boxes, quads, width, height);
+                            for (int k = 0; k < there; k++) {
+                                const struct Corner *const own6 = &box[6 * MIN(k / 6, quads - 1)];
+                                const simd_float2 at = simd_clamp(c[k].tint.xy, simd_make_float2(0, 0), simd_make_float2(1, 1));
+                                for (int t = 0; t < 3; t++) {
+                                    c[k].from[t] = own6[0].from[t] + at * (own6[4].from[t] - own6[0].from[t]);
+                                }
+                                c[k].tint = (simd_float4){own6[0].tint.x, own6[0].tint.y, c[k].tint.z, own6[0].tint.w};
+                            }
+                        }
                         [encoder setVertexBufferOffset:used atIndex:0];
-                        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:(NSUInteger)quads * 6];
-                        used += ((NSUInteger)quads * 6 * sizeof(struct Corner) + 255) / 256 * 256;
+                        [encoder drawPrimitives:real != nil && strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle vertexStart:0
+                                    vertexCount:real != nil ? real.length / 2 / sizeof(int) : (NSUInteger)quads * 6];
+                        used += ((NSUInteger)many * sizeof(struct Corner) + 255) / 256 * 256;
+                        real = nil;
                     } else if ([words[0] isEqual:@"END"]) {
                         [encoder endEncoding];
                         encoder = nil;
@@ -367,7 +424,7 @@ int main(int argc, char **argv)
                             failed++;
                             printf("%s.%d FAILED: %s\n", name.UTF8String, round, buffer.error.localizedDescription.UTF8String);
                         } else if (times) {
-                            printf("%s.%d encoding %.3f ms, running %.3f ms of the processor\n", name.UTF8String, round, (encoded - began) / 1e6, (cpu() - encoded) / 1e6);
+                            printf(number("TIMES", 0) == 2 ? "%s.%d encoding %.3f, running %.3f million instructions\n" : "%s.%d encoding %.3f ms, running %.3f ms of the processor\n", name.UTF8String, round, (encoded - began) / 1e6, (cpu() - encoded) / 1e6);
                         } else {
                             uint64_t others = 0;
                             for (NSNumber *key in [all.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
@@ -385,17 +442,23 @@ int main(int argc, char **argv)
                 }
             }
         }
-        void (*tell)(uint64_t *) = NULL;
+        waits(number("WAITS", 0));
+        void (*tell)(uint64_t *) = NULL, (*tellHidden)(uint64_t *) = NULL;
         for (uint32_t i = 0; i < _dyld_image_count() && tell == NULL; i++) {
             void *image = strstr(_dyld_get_image_name(i), "BroadcomV3D71MTLDriver") != NULL ? dlopen(_dyld_get_image_name(i), RTLD_NOLOAD) : NULL;
             tell = image != NULL ? (void (*)(uint64_t *))dlsym(image, "BroadcomV3D71TogetherCounts") : NULL;
+            tellHidden = image != NULL ? (void (*)(uint64_t *))dlsym(image, "BroadcomV3D71HiddenCounts") : NULL;
         }
-        uint64_t c[8] = {0};
+        uint64_t c[8] = {0}, gone[3] = {0};
         if (tell != NULL) {
             tell(c);
         }
-        fprintf(stderr, "recorded: %llu passes drawn with the one before, %llu times some of them early, %llu cells of that; %llu copies set aside, %llu passes could not wait, %llu copies not stored, %llu cells made later\n",
-                c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
+        if (tellHidden != NULL) {
+            tellHidden(gone);
+        }
+        fprintf(stderr, "recorded: %llu passes drawn with the one before, %llu times some of them early, %llu cells of that; %llu copies set aside, %llu passes could not wait, %llu copies not stored, %llu cells made later; "
+                        "%llu draws left out, %llu drawn around what covers them, %llu cells less to colour\n",
+                c[0], c[1], c[2], c[3], c[4], c[5], c[6], gone[0], gone[1], gone[2] / 4096);
         return failed != 0;
     }
 }

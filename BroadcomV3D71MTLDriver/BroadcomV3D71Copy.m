@@ -7,8 +7,10 @@
 //
 
 #import "BroadcomV3D71Copy.h"
+#import "BroadcomV3D71Again.h"
 #import "BroadcomV3D71Buffer.h"
 #import "BroadcomV3D71Device.h"
+#import "BroadcomV3D71Pace.h"
 #import "BroadcomV3D71Texture.h"
 #import <dlfcn.h>
 #import <objc/runtime.h>
@@ -68,12 +70,13 @@ static BOOL findPage(IOSurfaceRef surface)
     return YES;
 }
 
-/// Whether the numbers of a surface that nobody else has go up when they should, and only then
-static BOOL countsEnds(IOSurfaceRef surface)
+/// Whether the numbers of a surface that nobody else has go up when they should, and only then. `asked`: NO if it could not be written, which says nothing of them
+static BOOL countsEnds(IOSurfaceRef surface, BOOL *asked)
 {
     for (uint32_t round = 0; round < 2; round++) {
         const uint32_t seed = IOSurfaceGetSeed(surface), ends = numberOf(surface, 4);
         if (IOSurfaceLock(surface, 0, NULL) != KERN_SUCCESS) {
+            *asked = NO;
             return NO;
         }
         const BOOL begun = IOSurfaceGetSeed(surface) == seed + 1 && numberOf(surface, 3) == seed + 1 && numberOf(surface, 4) == ends;
@@ -88,20 +91,40 @@ static BOOL countsEnds(IOSurfaceRef surface)
     return YES;
 }
 
+static _Atomic uint32_t gApart; // how many more beginnings than ends a surface has that nobody writes
+
+// Asked once. Only if there was no surface to ask it of nobody has answered: then it is asked again, once a second at most, and taken for a NO meanwhile
 BOOL BroadcomV3D71SeesEnds(void)
 {
-    static BOOL sees;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    enum { kUnknown, kSees, kDoesNot };
+    static _Atomic int answer;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static struct BroadcomV3D71Again again;
+    const int known = atomic_load_explicit(&answer, memory_order_acquire);
+    if (__builtin_expect(known != kUnknown, YES)) {
+        return known == kSees;
+    }
+    os_unfair_lock_lock(&lock);
+    if (atomic_load(&answer) == kUnknown && BroadcomV3D71IsDue(&again)) {
+        const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth : @16, (id)kIOSurfaceHeight : @16,
                                                                           (id)kIOSurfaceBytesPerElement : @4});
         // V3DSEEDONLY: for tools: as where they are not seen
-        sees = getenv("V3DSEEDONLY") == NULL && surface != NULL && findPage(surface) && countsEnds(surface);
+        BOOL asked = surface != NULL;
+        const BOOL sees = surface != NULL && getenv("V3DSEEDONLY") == NULL && findPage(surface) && countsEnds(surface, &asked);
+        atomic_store(&gApart, sees ? IOSurfaceGetSeed(surface) - numberOf(surface, 4) : 0);
         if (surface != NULL) {
             CFRelease(surface);
         }
-    });
-    return sees;
+        if (asked) {
+            BroadcomV3D71IsThere(&again, kBroadcomV3D71FailedSurface);
+            atomic_store_explicit(&answer, sees ? kSees : kDoesNot, memory_order_release);
+        } else {
+            BroadcomV3D71FailedForNow(&again, kBroadcomV3D71FailedSurface, began);
+        }
+    }
+    os_unfair_lock_unlock(&lock);
+    return atomic_load(&answer) == kSees;
 }
 
 struct BroadcomV3D71Writes BroadcomV3D71WritesOf(IOSurfaceRef surface)
@@ -111,6 +134,11 @@ struct BroadcomV3D71Writes BroadcomV3D71WritesOf(IOSurfaceRef surface)
     }
     const uint32_t ended = BroadcomV3D71SeesEnds() ? numberOf(surface, 4) : 0;
     return (struct BroadcomV3D71Writes){.begun = IOSurfaceGetSeed(surface), .ended = ended};
+}
+
+BOOL BroadcomV3D71IsAtRest(struct BroadcomV3D71Writes writes)
+{
+    return BroadcomV3D71SeesEnds() && writes.begun - writes.ended == atomic_load(&gApart);
 }
 
 #pragma mark Shapes
@@ -191,6 +219,7 @@ __attribute__((constructor)) static void looksWhenToGiveBack(void)
 
 void BroadcomV3D71GiveBackNow(BroadcomV3D71Device *device)
 {
+    BROADCOMV3D71_PACE(GivesBack);
     [device.copies dropUnusedFor:0];
 }
 
@@ -489,8 +518,19 @@ enum : uint64_t { kFirstDoubt = 40000000, kLastDoubt = 500000000 };
     memory = nil; // here at the latest it goes back, without the lock
 }
 
+- (uint64_t)numberFor:(const struct BroadcomV3D71Contents *)now
+{
+    static _Atomic uint64_t numbers;
+    if (_given == 0 || now->changes != _givenFor.changes || now->stored != _givenFor.stored || now->heap != _givenFor.heap || !BroadcomV3D71SameWrites(now->writes, _givenFor.writes)) {
+        _given = atomic_fetch_add(&numbers, 1) + 1;
+        _givenFor = *now;
+    }
+    return _given;
+}
+
 - (void)drop
 {
+    atomic_fetch_add(&_stored, 1); // what comes now is something else
     if (!os_unfair_lock_trylock(&_lock)) { // (a heap that drops all of its copies has its own lock here, for which who has this one may wait)
         return;
     }
@@ -687,11 +727,8 @@ enum : uint64_t { kSecond = 1000000000, kWaitsFor = 2 * kSecond, kMostWaiting = 
 {
     enum : uint64_t { kMuch = 256ull << 20 };
     if (copy->_surface != NULL && !BroadcomV3D71SeesEnds()) {
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            [device say:@"IOSurface does not show when a program has finished drawing into a surface: what is sampled of a new picture is copied "
-                        @"again for half a second"];
-        });
+        [device say:@"IOSurface does not show when a program has finished drawing into a surface: what is sampled of a new picture is copied "
+                    @"again for half a second"];
     }
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     os_unfair_lock_lock(&_lock);

@@ -36,9 +36,14 @@
  * QPURUN_EDGE=1: a picture is covered only where x >= y; the rest is left as it was. The pixels of a square of four that the edge goes through all run.
  * QPURUN_HELPERS=1: a lookup for whole squares is made for a pixel beside the edge too where it alone asks for it; without this it is not, as it is not
  * known which of the two a V3D does.
+ * V3DSOFTTRACE=<file>, only with SOFTGPU: what each group of 16 pixels does, instruction by instruction: whole numbers of 32 bits, whose upper four bits say what they
+ * are. 0: an instruction: which one from the program's start, and 1 << 20 if it lets another thread go on, << 21 if it takes a result, << 22 if it jumps, << 23 if it is a branch. Before it
+ * what it asks for: 2: memory: 1 << 27 for a write, the words << 20, the lanes, and 16 addresses; 3: a texture: the words << 20, the lanes, the number of its record, and 16 places each across and down.
+ * 1: a new group: how many squares of four, the program's address, the 16 pixels (x | y << 16), the lanes; 6: how an instruction looks that comes for the first time: 64 bits; 4: the group is through.
  * QPURUN_NAN=1: a line "NAN <x> <y>" whenever a pixel makes a float that is no number: what comes of that may differ from one program to another that is as right.
  * With SOFTGPU defined this file is a part of tools/soft/softgpu.c, which has the memory, the texture unit, the tile and
  * what comes in from the vertices.
+ * With QPURUN_PART it is a part of another program (tools/late.c), which has the texture unit and main().
  * QPURUN_STRICT=1: says where an address or a word of the results was never defined, and where it came from, and where numbers are looked up at
  * a place that is no multiple of their size (here it works; what a V3D does is not known). */
 #include <math.h>
@@ -335,6 +340,25 @@ static bool holds(const struct batch *t, enum v3d_qpu_cond cond, int l)
 	return cond == V3D_QPU_COND_NONE || (cond == V3D_QPU_COND_IFA ? t->a[l] : cond == V3D_QPU_COND_IFB ? t->b[l] : cond == V3D_QPU_COND_IFNA ? !t->a[l] : !t->b[l]);
 }
 
+/* V3DSOFTTRACE */
+static FILE *s_trace; static uint32_t s_trace_from; static uint8_t *s_traced; /* of the program at s_trace_from: whether an instruction was told */
+enum { TRACED = 1 << 20 };
+static void trace_ask(uint32_t what, const bool active[LANES], const uint32_t *more, unsigned rows)
+{
+	if (s_trace == NULL) return;
+	EACH what |= (uint32_t)active[l] << l;
+	fwrite(&what, 4, 1, s_trace); fwrite(more, 4, rows, s_trace);
+}
+static void trace_step(uint32_t ip, uint64_t packed, bool switches, bool takes, bool jumps, bool branch)
+{
+	if (s_trace == NULL) return;
+	const uint32_t n = (ip - s_trace_from) / 8;
+	if (n >= TRACED) return;
+	if (!s_traced[n]) { const uint32_t look[3] = { 6u << 28 | n, (uint32_t)packed, (uint32_t)(packed >> 32) }; fwrite(look, 4, 3, s_trace); s_traced[n] = 1; }
+	const uint32_t what = n | (uint32_t)switches << 20 | (uint32_t)takes << 21 | (uint32_t)jumps << 22 | (uint32_t)branch << 23;
+	fwrite(&what, 4, 1, s_trace);
+}
+
 /* A lookup of plain memory for all lanes at once: a load, a store of the words waiting, or an atomic */
 static void undefined(struct batch *t, uint32_t from, int l, const char *what)
 {
@@ -413,6 +437,7 @@ static bool lookup(struct batch *t, const uint32_t address[LANES], const uint32_
 	}
 	if (s_says) printf(" {operation %u type %u%s, %u words given, %u results wait}", op, type, config >> 7 & 1 ? "" : " for squares", t->datas, t->last - t->first);
 	const unsigned words = type >= 2 && type <= 4 ? type : 1; s_lookups++; s_words += words; count_lines(t->ip - 8, address, active);
+	trace_ask(2u << 28 | (uint32_t)(op != 15 || t->datas != 0) << 27 | words << 20, active, address, LANES);
 	const unsigned bytes = type == 0 || type == 5 ? 1 : type == 1 || type == 6 ? 2 : 4;
 	EACH if (active[l]) misplaced(t, address[l], op == 15 ? bytes : 4);
 	if (op == 15 && t->datas != 0) {
@@ -616,7 +641,7 @@ static bool change_pixels(struct batch *t, const uint32_t s[LANES], const uint32
 	return true;
 }
 
-#ifdef SOFTGPU
+#if defined(SOFTGPU) || defined(QPURUN_PART)
 static bool sample(struct batch *t, unsigned waddr, const uint32_t s[LANES], const uint32_t un[LANES], const bool active[LANES]);
 #else
 static bool sample(struct batch *t, unsigned waddr, const uint32_t s[LANES], const uint32_t un[LANES], const bool active[LANES])
@@ -902,6 +927,7 @@ static bool step(struct batch *t)
 		uint32_t by = 0;
 		if (i.branch.ub) { by = word(t->up); t->up += 4; }
 		if (taken) { t->to_jump = 4; t->jump_ip = ip + 32 + i.branch.offset; t->jump_up = i.branch.ub ? t->up + by : 0; }
+		trace_step(ip, packed, false, false, taken, true);
 		if (s_says) printf("%s\n", taken ? "taken" : "not taken");
 	} else {
 		struct made add[LANES] = {{0}}, mul[LANES] = {{0}};
@@ -1044,6 +1070,7 @@ static bool step(struct batch *t)
 			}
 		}
 		t->was_switch = i.sig.thrsw;
+		trace_step(ip, packed, i.sig.thrsw, i.sig.ldtmu, false, false);
 	}
 	if (t->to_switch >= 0 && --t->to_switch == 0) {
 		t->to_switch = -1;
@@ -1185,7 +1212,7 @@ static bool run_pixels(const struct pixels *v)
 	return true;
 }
 
-#ifndef SOFTGPU
+#if !defined(SOFTGPU) && !defined(QPURUN_PART)
 static uint8_t digit(char c) { return (uint8_t)(c <= '9' ? c - '0' : (c | 32) - 'a' + 10); }
 
 int main(int argc, char **argv)

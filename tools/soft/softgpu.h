@@ -11,6 +11,11 @@
 
 /* `bytes` of this process from `host` on are at `address` for the GPU; host NULL: nothing is there any more. Both on pages of 16 KB */
 void softgpu_map(uint32_t address, void *host, uint64_t bytes);
+/* For memory that the processor's caches may have: a bit for each line of 64 bytes, set in `clean` by whoever has it written out before a job; the tiles that a job stores set those in `wrote`. NULL: no such memory
+ * there any more */
+void softgpu_lines(uint32_t address, uint8_t *clean, uint8_t *wrote, uint64_t bytes);
+/* Whether a tile since the last call was loaded from such a line that was not clean, or stored there, and which was the first */
+bool softgpu_unclean(uint32_t *address);
 /* false: `why` says what the job has that this GPU does not know, or what it did wrong. One job at a time */
 bool softgpu_draw(const struct BroadcomV3D71Draw *draw, char *why, size_t room);
 /* Not NULL: between the two halves of a pass, when the tiles' lists begin with the command that returns (18) where nothing was sorted into a tile, and with another where something was, as a V3D 7.1.7's

@@ -45,6 +45,9 @@ static inline BOOL BroadcomV3D71SameWrites(struct BroadcomV3D71Writes a, struct 
     return a.begun == b.begun && a.ended == b.ended;
 }
 
+/// Whether nobody has the surface open for writing. NO also if that cannot be seen
+BOOL BroadcomV3D71IsAtRest(struct BroadcomV3D71Writes writes);
+
 /// Whether one lock for writing, and nothing else, lies between the two
 static inline BOOL BroadcomV3D71OneWrite(struct BroadcomV3D71Writes before, struct BroadcomV3D71Writes after)
 {
@@ -75,6 +78,14 @@ struct BroadcomV3D71Lacking {
     double storing, missed, won;
     uint32_t pictures;               // of which that is known
     uint32_t passes, drawn;          // into the texture, and the cells that they drew together, for who wants to know what a pass is about to draw
+};
+
+enum : uint64_t { kBroadcomV3D71NotKnown = UINT64_MAX };
+/// By what a number for a texture's pixels is known (-contentsNumber in BroadcomV3D71Texture.h): the changes that the copy lacks, those that it has got as well, what came to the bytes in the texture's heap, and the
+/// surface's
+struct BroadcomV3D71Contents {
+    uint64_t changes, stored, heap;
+    struct BroadcomV3D71Writes writes;
 };
 
 /// Whether any copy of this program has ever owed a texture its rows: else nobody needs to look
@@ -136,13 +147,24 @@ BOOL BroadcomV3D71AnyOwes(void);
     // For BroadcomV3D71LearnShape, with the lock: a pass drew into the texture when it had no copy yet; and the copy was made for a pass,
     // before anything sampled it, and nothing has since
     BOOL _drawn, _early;
+    // Its surface got no address for the GPU (fills() in BroadcomV3D71Texture.m): the processor makes it until then. With _making
+    uint64_t _noAddressUntil;
     // Nil: it lacks nothing, or by `_written` alone. With the lock
     struct BroadcomV3D71Lacking *_lacking;
     uint32_t _passTook;        // microseconds of the GPU's for one of the last passes into the texture. 0: not known. With the lock
     uint32_t _shape;
     // For v3dperf: who wrote the texture last, and why the last pass that asked for a copy before anything sampled it got none
     _Atomic uint8_t _writer, _noneEarly; // enum BroadcomV3D71Writer
+    // Passes that wait look up what is here now, while something else is drawn over the bytes of the texture (-keepsCopy:): so long nobody makes it anew. Raised with _making
+    _Atomic int _wanted;
+    // For -contentsNumber: changes of which `_changes` says nothing, as they are here too, counted when they are done; writes into the texture that run now; and with the lock the last number, and for what it was given
+    _Atomic uint64_t _stored;
+    _Atomic int _writing;
+    uint64_t _given;
+    struct BroadcomV3D71Contents _givenFor;
 }
+/// The number for these contents: the last one if they are the same, else one that nobody has ever had. With the lock.
+- (uint64_t)numberFor:(const struct BroadcomV3D71Contents *)now;
 /// A job is about to write these levels and slices, and has done so: each of the two once for each job. Until then nothing else is to
 /// be written over them. With both locks.
 - (void)beginsWriting:(struct BroadcomV3D71Range)range;

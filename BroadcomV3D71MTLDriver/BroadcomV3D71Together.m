@@ -7,8 +7,13 @@
 //
 
 #import "BroadcomV3D71Together.h"
+#import "BroadcomV3D71Rests.h"
+#import "BroadcomV3D71Sooner.h"
+#import <os/lock.h>
+#import <sys/sysctl.h>
 #import "BroadcomV3D71Heap.h"
 #import "BroadcomV3D71LookingDraw.h"
+#import "BroadcomV3D71Pace.h"
 
 #pragma mark Switches
 
@@ -18,7 +23,7 @@ static BOOL wanted(const char *variable, const char *argument)
 }
 
 static struct {
-    BOOL copies, joins, waits, always, tells;
+    BOOL copies, joins, waits, always, tells, pays, follows, clears, keeps;
 } gOn;
 
 static void askOnce(void)
@@ -31,11 +36,22 @@ static void askOnce(void)
         const char *said = getenv("V3DWAITS");
         gOn.always = said != NULL && atoi(said) == 3;
         gOn.tells = getenv("V3DTOGETHER") != NULL;
+        gOn.pays = wanted("V3DPAYS", "v3dpays=0");
+        gOn.follows = getenv("V3DPAYS") != NULL && atoi(getenv("V3DPAYS")) == 2;
+        gOn.keeps = wanted("V3DKEEPS", "v3dkeeps=0");
+        gOn.clears = wanted("V3DCLEARS", "v3dclears=0") && (getenv("V3DCLEARS") != NULL || gOn.copies || gOn.joins);
     });
+}
+
+/// Whether what a pass draws is counted in its own picture, and not taken from the passes before it
+static BOOL countsOwn(void)
+{
+    return gOn.pays && !BroadcomV3D71IsOff(kBroadcomV3D71OffPays);
 }
 
 // What things take on a V3D 7.1.7 beside the traffic of a desktop, in microseconds (measured with windows that are dragged). A cell is 64 x 64 pixels
 static const double kLoad = 1.4, kStore = 1.4, kStoreCopy = 1.25; // of a cell
+static const double kStoreCopyBeside = 2.5; // the copy as well where the tile's rows are stored too: that takes longer than either by itself (the Dock's strip at 3840 x 2160, V3D 7.1.10: 2.9)
 static const double kSortTile = 0.1;  // of the frame, drawn or not
 static const double kJob = 100;       // a call of the kext, and what a pass takes that does nothing
 static const double kDrawCell = 4;    // some layers over a cell
@@ -43,11 +59,16 @@ static const double kBringCell = 11;  // a cell from the rows to the copy, by th
 // Passes that become one job, and draws in it, and how many passes as long as it is not known what one of them takes. How many jobs ahead are looked at; draws that look somewhere times pictures that are
 // looked for in them; bytes of a copy that is set aside; cells of a picture whose copy is not simply stored each time
 enum { kMostParts = 32, kMostDraws = 2048, kMostUnknown = 4, kMostAhead = 64, kMostAsked = 4096, kMostAside = 512 << 10, kLeastCells = 16 };
+// Vertices that are followed for one decision, of the passes that wait and of the next: 3 to 6 us of a Pi's processor each. Those that the job looks at too it need not follow again
+enum { kMostToDecide = 96 };
+// What is drawn early counts for so much of what it takes. Where both ways take the same, passes drawn as one are the better: that job is the last of the picture, and a commit that returns early waits for all jobs
+// but the last. And while something slides, as the Dock when it hides, no picture is to be drawn otherwise than the one before for some microseconds
+static const double kForOne = 0.8;
 // Microseconds of the GPU's for such a job: other programs' jobs wait for all of it, WindowServer's too, and it has the time limit of one pass. For WindowServer, whose picture it is that others wait for, more
 static const uint32_t kMostTime = 20000, kMostTimeFirst = 100000;
 
 static struct {
-    _Atomic uint64_t joined, early, earlyCells, spared, aside, ends, brought, sets;
+    _Atomic uint64_t joined, early, earlyCells, spared, aside, ends, brought, sets, notWorth, clears, clearedCells, kept;
 } gCounted;
 
 void BroadcomV3D71TogetherCounts(uint64_t counts[8])
@@ -62,20 +83,33 @@ void BroadcomV3D71TogetherCounts(uint64_t counts[8])
     counts[7] = atomic_load(&gCounted.sets);
 }
 
+void BroadcomV3D71TogetherSpares(uint64_t counts[kBroadcomV3D71Spares])
+{
+    counts[kBroadcomV3D71NotWorth] = atomic_load(&gCounted.notWorth);
+    counts[kBroadcomV3D71Clears] = atomic_load(&gCounted.clears);
+    counts[kBroadcomV3D71ClearedCells] = atomic_load(&gCounted.clearedCells);
+    counts[kBroadcomV3D71Kept] = atomic_load(&gCounted.kept);
+}
+
 NSString *BroadcomV3D71TogetherText(void)
 {
-    static uint64_t last[8]; // (one thread at a time says what v3dperf has to say)
-    uint64_t now[8], one[8], any = 0;
+    enum { kAll = 8 + kBroadcomV3D71Spares };
+    static uint64_t last[kAll]; // (one thread at a time says what v3dperf has to say)
+    uint64_t now[kAll], one[kAll], any = 0;
     BroadcomV3D71TogetherCounts(now);
-    for (int i = 0; i < 8; i++) {
+    BroadcomV3D71TogetherSpares(now + 8);
+    for (int i = 0; i < kAll; i++) {
         one[i] = now[i] - last[i];
         any |= one[i];
     }
     memcpy(last, now, sizeof(last));
     return any == 0 ? nil
         : [NSString stringWithFormat:@"v3dperf: %llu passes were drawn together with the one before; for that %llu times some tiles were drawn early, %.1f of 64 x 64 each, and %llu copies set aside; %llu could not wait"
-                                     @" for the next; %llu passes did not store their copy for sampling, of which the GPU made %llu tiles later; %llu command buffers with residency sets were left as they are",
-                                     one[0], one[1], one[1] != 0 ? (double)one[2] / (double)one[1] : 0, one[3], one[4], one[5], one[6], one[7]];
+                                     @" for the next, %llu of them as it would not have paid; %llu passes did not store their copy for sampling, of which the GPU made %llu tiles later; %llu command buffers with residency"
+                                     @" sets were left as they are; %llu passes that only cleared were not run, as the next one began with their colour: %llu of 64 x 64; %llu copies stayed as they were for passes that"
+                                     @" waited, while something was drawn over their textures",
+                                     one[0], one[1], one[1] != 0 ? (double)one[2] / (double)one[1] : 0, one[3], one[4], one[8 + kBroadcomV3D71NotWorth], one[5], one[6], one[7], one[8 + kBroadcomV3D71Clears],
+                                     one[8 + kBroadcomV3D71ClearedCells], one[8 + kBroadcomV3D71Kept]];
 }
 
 #pragma mark Memory
@@ -168,49 +202,376 @@ BOOL BroadcomV3D71KeepsAll(const struct Target *target)
     return BroadcomV3D71KeepsBits(target) && (target->stored == V3D_OUTPUT_IMAGE_FORMAT_RGBA8 || target->stored == V3D_OUTPUT_IMAGE_FORMAT_RGBA16F || target->stored == V3D_OUTPUT_IMAGE_FORMAT_RGBA32F);
 }
 
-/// What it takes the GPU to make these cells of a copy, in a pass without a draw
-static double byGPU(BroadcomV3D71Texture *texture, const struct BroadcomV3D71Cells *cells)
+/// What it takes a pass to store the copy of the picture that it draws beside its rows: for all that it draws, if its vertices say what that is, else for as much as the last passes drew. Whoever asks wants to know
+/// whether it is more than `most`. (The last passes alone would say too little of a window that moves after a caret, and too much the other way round)
+static double takesToStoreAll(BroadcomV3D71Job *job, BroadcomV3D71Texture *texture, double most)
 {
+    const uint32_t last = MAX(texture.cellsOfPass, 1u);
+    if (!countsOwn()) {
+        return last * kStoreCopy;
+    }
+    struct BroadcomV3D71Cells drawn = {0};
+    uint32_t vertices = kMostToDecide;
+    const BOOL all = [job addsReached:&drawn among:NULL until:most / kStoreCopyBeside following:&vertices];
+    const uint32_t count = BroadcomV3D71CountCells(&drawn);
+    return (all ? count : MAX(count, last)) * kStoreCopyBeside;
+}
+
+/// The textures for which a pass that makes a copy would fail alike: size, format, and how far the rows are from each other
+static uint64_t shapeOfPass(BroadcomV3D71Texture *texture)
+{
+    const IOSurfaceRef surface = texture.iosurface;
+    const uint64_t row = surface != NULL ? IOSurfaceGetBytesPerRowOfPlane(surface, texture.iosurfacePlane) : 0;
+    return 1ull << 63 | (uint64_t)(texture.width & 0x3fff) << 48 | (uint64_t)(texture.height & 0x3fff) << 34 | (uint64_t)(texture.pixelFormat & 0x3ff) << 24 | (row & 0xffffff);
+}
+
+// What the last copies for sampling took, by the GPU and by the processor, and what this program's jobs waited for their turn (BroadcomV3D71Sooner.h). With the lock
+static struct BroadcomV3D71Sooner gSooner;
+static os_unfair_lock gSoonerLock = OS_UNFAIR_LOCK_INIT;
+
+/// For how many per cent of itself the processor's time counts beside the GPU's, which holds up nobody but the picture: V3DSOONER=<n>, v3dsooner=<n>, or while a program runs "sooner=<n>" in /var/tmp/v3dpicture
+/// (BroadcomV3D71Told.h). 100 by itself, and 1 is 100. 0: a copy is always reckoned to take as long as if nobody else wanted anything. And that is so where V3DFILL=n says from how many bytes on the GPU copies: it is
+/// for tools, whose copies the GPU is to make
+static _Atomic int gWeight = -1; // nobody has said anything while this program runs
+static int weight(void)
+{
+    static BOOL tools;
+    static int first;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *said = getenv("V3DSOONER"), *const fill = getenv("V3DFILL");
+        char arguments[1024] = "";
+        size_t size = sizeof(arguments) - 1;
+        if (said == NULL && sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0) {
+            said = strstr(arguments, "v3dsooner=");
+            said = said != NULL ? said + strlen("v3dsooner=") : NULL;
+        }
+        const int percent = said != NULL ? atoi(said) : 100;
+        first = percent == 1 ? 100 : MIN(MAX(percent, 0), 10000);
+        tools = fill != NULL && atol(fill) > 1;
+    });
+    const int now = atomic_load_explicit(&gWeight, memory_order_relaxed);
+    return tools ? 0 : now >= 0 ? now : first;
+}
+
+void BroadcomV3D71SoonerWeighs(int percent)
+{
+    atomic_store(&gWeight, percent == 1 ? 100 : MIN(MAX(percent, 0), 10000));
+}
+
+static BOOL learns(void)
+{
+    return weight() != 0;
+}
+
+static uint64_t soonerClock(void)
+{
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+void BroadcomV3D71JobTook(uint64_t nanoseconds, uint32_t worked)
+{
+    if (learns()) {
+        const uint64_t took = nanoseconds / 1000;
+        os_unfair_lock_lock(&gSoonerLock);
+        BroadcomV3D71SoonerJob(&gSooner, soonerClock(), took > worked ? took - worked : 0);
+        os_unfair_lock_unlock(&gSoonerLock);
+    }
+}
+
+/// The pictures for which the processor is likely to be equally fast
+static uint64_t kindOf(BroadcomV3D71Texture *texture)
+{
+    return shapeOfPass(texture) | (uint64_t)texture.memory.uncached << 62;
+}
+
+void BroadcomV3D71CopiedByProcessor(BroadcomV3D71Texture *texture, uint32_t areas, uint64_t nanoseconds)
+{
+    if (learns()) {
+        const uint64_t kind = kindOf(texture);
+        os_unfair_lock_lock(&gSoonerLock);
+        BroadcomV3D71SoonerByProcessor(&gSooner, soonerClock(), kind, areas, (double)nanoseconds / 1000);
+        os_unfair_lock_unlock(&gSoonerLock);
+    }
+}
+
+/// What it takes the processor to make these cells of a copy
+static double byProcessor(BroadcomV3D71Texture *texture, const struct BroadcomV3D71Cells *cells)
+{
+    const uint32_t count = BroadcomV3D71CountCells(cells);
+    if (!learns()) {
+        return count * kBringCell;
+    }
+    const uint64_t kind = kindOf(texture);
+    os_unfair_lock_lock(&gSoonerLock);
+    const double takes = BroadcomV3D71SoonerProcessorTakes(&gSooner, soonerClock(), kind, count, count * kBringCell);
+    os_unfair_lock_unlock(&gSoonerLock);
+    return takes;
+}
+
+/// The GPU's own work for them, in a pass without a draw
+static double worksFor(const struct BroadcomV3D71Cells *cells)
+{
+    const struct BroadcomV3D71Box around = BroadcomV3D71AroundCells(cells);
+    const uint32_t across = around.right / kBroadcomV3D71Cell, down = around.bottom / kBroadcomV3D71Cell;
+    return kSortTile * across * down + BroadcomV3D71CellsInGroups(cells, across, down, kBroadcomV3D71Cell, kBroadcomV3D71Cell) * (kLoad + kStoreCopy);
+}
+
+/// And what it costs to have it make them: how long it takes until they are there, `line` of it until it begins, and what others wait longer for it
+static double byGPU(const struct BroadcomV3D71Cells *cells, double *line)
+{
+    *line = 0;
     if (BroadcomV3D71NoCells(cells)) {
         return 0;
     }
-    const struct BroadcomV3D71Box around = BroadcomV3D71AroundCells(cells);
-    const uint32_t across = around.right / kBroadcomV3D71Cell, down = around.bottom / kBroadcomV3D71Cell;
-    return kJob + kSortTile * across * down + BroadcomV3D71CellsInGroups(cells, across, down, kBroadcomV3D71Cell, kBroadcomV3D71Cell) * (kLoad + kStoreCopy);
+    const double alone = worksFor(cells);
+    if (!learns()) {
+        return kJob + alone;
+    }
+    os_unfair_lock_lock(&gSoonerLock);
+    const double takes = BroadcomV3D71SoonerGPUTakes(&gSooner, soonerClock(), BroadcomV3D71CountCells(cells), kJob, alone, line);
+    os_unfair_lock_unlock(&gSoonerLock);
+    return takes;
 }
 
 double BroadcomV3D71TakesToStore(const struct BroadcomV3D71Cells *cells)
 {
-    return BroadcomV3D71CountCells(cells) * kStoreCopy;
+    return BroadcomV3D71CountCells(cells) * (countsOwn() ? kStoreCopyBeside : kStoreCopy); // (a pass that stores the copy alone is not asked about)
 }
 
 double BroadcomV3D71TakesToMake(BroadcomV3D71Texture *texture, const struct BroadcomV3D71Cells *cells)
 {
-    const uint32_t count = BroadcomV3D71CountCells(cells);
-    return count * kBringCell <= kJob ? count * kBringCell : MIN(count * kBringCell, byGPU(texture, cells));
+    const double processor = byProcessor(texture, cells);
+    double line;
+    return BroadcomV3D71CountCells(cells) * kBringCell <= kJob ? processor : MIN(processor, byGPU(cells, &line));
 }
 
 static _Thread_local __unsafe_unretained NSMutableArray<NSString *> *gLines; // of the command buffer that this thread runs, if somebody wants to know
 
-BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct BroadcomV3D71Cells *cells)
+// After a pass that brings something and failed (BroadcomV3D71Rests.h). With gRestsLock
+static struct BroadcomV3D71Rests gRests;
+static os_unfair_lock gRestsLock = OS_UNFAIR_LOCK_INIT;
+static _Atomic uint64_t gInstead; // copies that the processor made as such a pass had failed, for whatever reason, or as its shape rested
+static _Atomic BOOL gAnyRest; // something has failed since the program began: until then nobody takes the lock
+
+/// The clock of the rests. V3DRESTFASTER=n, for tools: n times as fast
+static uint64_t restClock(void)
 {
-    const uint32_t count = BroadcomV3D71CountCells(cells);
-    if (count * kBringCell <= kJob || byGPU(texture, cells) >= count * kBringCell) {
+    static uint64_t faster;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *said = getenv("V3DRESTFASTER");
+        faster = said != NULL ? (uint64_t)MAX(atoi(said), 1) : 1;
+    });
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * faster;
+}
+
+static BOOL restsNow(BroadcomV3D71Texture *texture)
+{
+    if (!atomic_load_explicit(&gAnyRest, memory_order_acquire)) {
         return NO;
     }
-    BroadcomV3D71Job *const job = BroadcomV3D71JobBringing((BroadcomV3D71Device *)texture.device, texture, cells);
-    if (job == nil || [job run] != nil) {
+    const uint64_t shape = shapeOfPass(texture), now = restClock();
+    os_unfair_lock_lock(&gRestsLock);
+    const BOOL rests = BroadcomV3D71RestsNow(&gRests, shape, now);
+    os_unfair_lock_unlock(&gRestsLock);
+    if (rests) {
+        atomic_fetch_add_explicit(&gInstead, 1, memory_order_relaxed);
+    }
+    return rests;
+}
+
+/// Its own fault, by which it would fail again: a wrong address, or no end. (The kext runs one job at a time, so nobody else's is meant.) Not that memory was short or the GPU not back
+/// from a reset: then the processor copies this once.
+static BOOL isItsFault(NSError *error)
+{
+    return error.code == MTLCommandBufferErrorPageFault || error.code == MTLCommandBufferErrorTimeout || error.code == MTLCommandBufferErrorInternal;
+}
+
+/// The processor makes this copy, and the next one is the GPU's again
+static void passFailed(BroadcomV3D71Device *device, BroadcomV3D71Texture *texture, NSError *error)
+{
+    os_unfair_lock_lock(&gRestsLock);
+    const BOOL rests = BroadcomV3D71RestFailed(&gRests, shapeOfPass(texture), restClock()) != 0;
+    const uint64_t failures = gRests.failures;
+    os_unfair_lock_unlock(&gRestsLock);
+    atomic_store_explicit(&gAnyRest, YES, memory_order_release);
+    if (failures <= 8 || (failures & (failures - 1)) == 0) { // (one that always comes back would fill the log)
+        [device say:[NSString stringWithFormat:@"a pass that copies a texture for sampling failed (%lu x %lu, format %lu%s), number %llu: the CPU makes this copy%@. %@", (unsigned long)texture.width,
+                                               (unsigned long)texture.height, (unsigned long)texture.pixelFormat, texture.iosurface != NULL ? ", a surface" : "", failures,
+                                               rests ? @", and those of the next second, after three in a row" : @"", error.localizedDescription]];
+    }
+}
+
+static void passWentWell(BroadcomV3D71Texture *texture)
+{
+    if (atomic_load_explicit(&gAnyRest, memory_order_acquire)) {
+        os_unfair_lock_lock(&gRestsLock);
+        BroadcomV3D71RestWentWell(&gRests, shapeOfPass(texture));
+        os_unfair_lock_unlock(&gRestsLock);
+    }
+}
+
+void BroadcomV3D71RestCounts(uint64_t counts[3])
+{
+    os_unfair_lock_lock(&gRestsLock);
+    counts[0] = gRests.failures;
+    counts[1] = atomic_load_explicit(&gInstead, memory_order_relaxed);
+    counts[2] = gRests.rests;
+    os_unfair_lock_unlock(&gRestsLock);
+}
+
+static _Thread_local uint32_t gBroughtIn; // microseconds of the GPU's for the last such pass of this thread
+
+uint32_t BroadcomV3D71BroughtIn(void)
+{
+    return gBroughtIn;
+}
+
+/// The pass that makes these cells. What it took is what the next ones are reckoned to take
+static BOOL makes(BroadcomV3D71Texture *texture, const struct BroadcomV3D71Cells *cells)
+{
+    const uint64_t began = soonerClock();
+    BroadcomV3D71Device *const device = (BroadcomV3D71Device *)texture.device;
+    BroadcomV3D71Job *const job = BroadcomV3D71JobBringing(device, texture, cells);
+    if (job == nil) {
         return NO;
     }
-    atomic_fetch_add_explicit(&gCounted.brought, count, memory_order_relaxed);
+    NSError *const error = [job run];
+    if (error != nil) {
+        atomic_fetch_add_explicit(&gInstead, 1, memory_order_relaxed);
+        if (isItsFault(error)) {
+            passFailed(device, texture, error);
+        }
+        return NO;
+    }
+    gBroughtIn = job->_took;
+    if (learns()) {
+        const uint64_t now = soonerClock();
+        os_unfair_lock_lock(&gSoonerLock);
+        BroadcomV3D71SoonerByGPU(&gSooner, now, BroadcomV3D71CountCells(cells), (double)(now - began) / 1000, job->_took);
+        os_unfair_lock_unlock(&gSoonerLock);
+    }
+    passWentWell(texture);
     if (gLines != nil) {
         [gLines addObject:[@"BROUGHT for the next: " stringByAppendingString:[job drawnText]]];
     }
     return YES;
 }
 
-@interface BroadcomV3D71Job (Together)
-@end
+static _Atomic uint64_t gLeft, gAsked, gAnswered; // copies that were left to the processor by what the last ones took, and how often the GPU was asked for that and is done with it
+
+/// The GPU copies a small picture that nobody needs, beside whatever this thread does now: to know what it takes. In the line of jobs it has the place that this thread's would have
+static void asksGPU(BroadcomV3D71Device *device)
+{
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("BroadcomV3D71 asks the GPU", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    });
+    static _Atomic BOOL waits; // for an answer: a GPU that is stuck is asked once
+    if (atomic_exchange(&waits, YES)) {
+        return;
+    }
+    os_unfair_lock_lock(&gSoonerLock);
+    const BOOL now = BroadcomV3D71SoonerAsks(&gSooner, soonerClock());
+    os_unfair_lock_unlock(&gSoonerLock);
+    if (!now) {
+        atomic_store(&waits, NO);
+        return;
+    }
+    atomic_fetch_add(&gAsked, 1);
+    const uint32_t rank = BroadcomV3D71Rank();
+    dispatch_async(queue, ^{
+        @autoreleasepool {
+            const uint32_t side = 8 * kBroadcomV3D71Cell;
+            _Static_assert(kSoonerTry == 8 * 8, "that many areas");
+            MTLTextureDescriptor *const d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:side height:side mipmapped:NO];
+            d.usage = MTLTextureUsageShaderRead;
+            d.storageMode = MTLStorageModePrivate;
+            BroadcomV3D71Texture *const texture = (BroadcomV3D71Texture *)[device newTextureWithDescriptor:d];
+            struct BroadcomV3D71Sampled unused;
+            struct BroadcomV3D71Cells all = {0};
+            BroadcomV3D71AddCells(&all, 0, 0, side, side);
+            if (texture != nil && [texture sampled:&unused] != nil && !restsNow(texture)) {
+                BroadcomV3D71WithRank(rank, ^{
+                    makes(texture, &all);
+                });
+            }
+        }
+        atomic_store(&waits, NO);
+        atomic_fetch_add(&gAnswered, 1);
+    });
+}
+
+const char *BroadcomV3D71WhyLate(BroadcomV3D71Texture *texture, const struct BroadcomV3D71Cells *cells)
+{
+    const double reckoned = BroadcomV3D71CountCells(cells) * kBringCell;
+    if (!learns() || reckoned <= kJob || kJob + worksFor(cells) >= reckoned) {
+        return NULL;
+    }
+    double line;
+    const double processor = byProcessor(texture, cells) * weight() / 100, takes = byGPU(cells, &line);
+    if (takes < processor) {
+        return NULL;
+    }
+    atomic_fetch_add_explicit(&gLeft, 1, memory_order_relaxed);
+    asksGPU((BroadcomV3D71Device *)texture.device);
+    return kJob + takes - line < processor ? "line" : "slow";
+}
+
+BOOL BroadcomV3D71SoonerLasts(double means[3])
+{
+    os_unfair_lock_lock(&gSoonerLock);
+    const BOOL known = BroadcomV3D71SoonerMeans(&gSooner, soonerClock(), &means[0], &means[1], &means[2]) != 0;
+    os_unfair_lock_unlock(&gSoonerLock);
+    return known;
+}
+
+void BroadcomV3D71SoonerCounts(uint64_t counts[3])
+{
+    counts[0] = atomic_load(&gLeft);
+    counts[1] = atomic_load(&gAsked);
+    counts[2] = atomic_load(&gAnswered);
+}
+
+BOOL BroadcomV3D71CouldMakeByGPU(BroadcomV3D71Texture *texture)
+{
+    return BroadcomV3D71CanBring(texture) && !restsNow(texture);
+}
+
+BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct BroadcomV3D71Cells *cells)
+{
+    const uint32_t count = BroadcomV3D71CountCells(cells);
+    const double processor = byProcessor(texture, cells) * (weight() ?: 100) / 100;
+    double line;
+    if (count * kBringCell <= kJob || byGPU(cells, &line) >= processor || restsNow(texture)) {
+        return NO;
+    }
+    if (!makes(texture, cells)) {
+        return NO;
+    }
+    atomic_fetch_add_explicit(&gCounted.brought, count, memory_order_relaxed);
+    return YES;
+}
+
+/// "small": so few that the processor is always sooner done
+const char *BroadcomV3D71WhyNotByGPU(BroadcomV3D71Texture *texture, const struct BroadcomV3D71Cells *cells)
+{
+    const double reckoned = BroadcomV3D71CountCells(cells) * kBringCell;
+    return !BroadcomV3D71CanBring(texture) ? "shape" : reckoned <= kJob || kJob + worksFor(cells) >= reckoned ? "small" : restsNow(texture) ? "rests" : "failed";
+}
+
+void BroadcomV3D71SaysCopy(BroadcomV3D71Texture *texture, BOOL byGPU, const char *why, uint64_t bytes, uint64_t nanoseconds)
+{
+    if (gLines == nil) {
+        return;
+    }
+    const IOSurfaceRef surface = texture.iosurface;
+    [gLines addObject:[NSString stringWithFormat:@"COPIED by the %s (%s): %.1f KB of %lu x %lu, format %lu%@, in %.2f ms%@", byGPU ? "GPU" : "processor", why, (double)bytes / 1024, (unsigned long)texture.width,
+                                                 (unsigned long)texture.height, (unsigned long)texture.pixelFormat, surface != NULL ? [NSString stringWithFormat:@", surface %u", IOSurfaceGetID(surface)] : @"",
+                                                 (double)nanoseconds / 1e6, byGPU ? [NSString stringWithFormat:@", of which the GPU worked %.2f", gBroughtIn / 1e3] : @""]];
+}
 
 @implementation BroadcomV3D71Job (Together)
 
@@ -219,18 +580,13 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
     return _block == nil && self.attachments != nil;
 }
 
-/// It writes nothing but what it draws into, and no pass of the command buffer reads that as a buffer: so what they read out of buffers is there before it as well as after it
 - (BOOL)onlyDraws
 {
     return [self isPass] && !_drawsWhatIsRead && self.drawnAtOnce && self.stored.count == 0 && self.imaged.count == 0 && !self.vertexWrites && self.cleared.count == 0 && self.byHand.length == 0 && self.passMemory == nil;
 }
 
-/// The textures that it draws into, resolves into, or loads
-- (struct Places)into
+- (NSArray<BroadcomV3D71Texture *> *)targets
 {
-    if (_intoPlaces != nil) {
-        return placesIn(_intoPlaces);
-    }
     NSMutableArray<BroadcomV3D71Texture *> *all = [NSMutableArray array];
     MTLRenderPassColorAttachmentDescriptorArray *const colours = self.attachments.colorAttachments;
     const BOOL quietly = [(id)colours respondsToSelector:@selector(_descriptorAtIndex:)]; // (nil for one that is not there, where the other way makes it)
@@ -244,7 +600,13 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
             }
         }
     }
-    _intoPlaces = placesOf(all);
+    return all;
+}
+
+/// `targets`, in the same order
+- (struct Places)into
+{
+    _intoPlaces = _intoPlaces ?: placesOf(self.targets);
     return placesIn(_intoPlaces);
 }
 
@@ -283,6 +645,7 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
 /// Why it is not one of several passes that are drawn as one, or nil. Such a pass has one picture, which it loads and stores, and nothing else that anybody sees after it
 - (NSString *)whyNoPart
 {
+    BROADCOMV3D71_PACE(Chooses);
     const struct Colour *c = &_pass.colours[0];
     BroadcomV3D71Texture *texture = [self picture];
     if (_ownBinning || _head == NULL || self.tail == NULL) {
@@ -319,6 +682,51 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
     return nil;
 }
 
+/// Whether it draws nothing and gives its picture one colour, as a whole, and does nothing else that anybody sees after it
+- (BOOL)clearsOnly
+{
+    const struct Colour *c = &_pass.colours[0];
+    const struct DepthStencil *zs = &_pass.zs;
+    BroadcomV3D71Texture *const texture = [self isPass] && _ownBinning ? [self picture] : nil;
+    if (texture == nil || self.always || ![self onlyDraws] || self.layers != nil || _pass.layers > 1 || _pass.samples4 || _pass.dataBytes != 0 || c->target == NULL || c->loads || !c->stores || c->flips || c->resolves
+        || c->mixes || !BroadcomV3D71KeepsAll(c->target)) {
+        return NO;
+    }
+    BOOL more = zs->storesDepth || zs->storesStencil || zs->resolvesDepth || zs->resolvesStencil || zs->choosesDepth || zs->choosesStencil;
+    for (uint32_t i = 1; i < _pass.targets; i++) {
+        const struct Colour *other = &_pass.colours[i];
+        more |= other->target != NULL && (other->loads || other->stores || other->storesCopy || other->resolves || other->mixes || other->isAlpha || other->isData);
+    }
+    return !more;
+}
+
+/// Its picture begins with the colour that such a pass would have left in it, and is not loaded. All of its tiles are stored then, drawn or not, as those of any pass that clears. NO: it does not go on with that
+/// picture as it is, and nothing is changed
+- (BOOL)beginsWith:(BroadcomV3D71Job *)clear
+{
+    struct Colour *const own = &_pass.colours[0];
+    const struct Colour *const its = &clear->_pass.colours[0];
+    BroadcomV3D71Texture *const texture = [self isPass] ? [self picture] : nil;
+    if (texture == nil || _ownBinning || _head == NULL || self.layers != nil || _pass.layers > 1 || _pass.samples4 || own->target != its->target || !own->loads || !own->stores || own->flips || own->resolves || own->mixes
+        || _pass.width != clear->_pass.width || _pass.height != clear->_pass.height || memcmp(&own->picture, &its->picture, sizeof(own->picture)) != 0) {
+        return NO; // (another texture over the same bytes will do: all of them get the colour or a draw, and the first texture hears of it as of any that is written beside it)
+    }
+    const struct Colour before = *own;
+    NSArray *const afresh = self.afresh;
+    own->loads = NO;
+    memcpy(own->clear, its->clear, sizeof(own->clear));
+    if (own->storesCopy && [texture isOnePicture] && (afresh == nil || [afresh indexOfObjectIdenticalTo:texture] == NSNotFound)) {
+        self.afresh = BroadcomV3D71Joined(afresh, nil, texture); // nothing of its copy has to be right before it
+    }
+    if (![self writeLists]) {
+        *own = before;
+        self.afresh = afresh;
+        [self writeLists];
+        return NO;
+    }
+    return YES;
+}
+
 /// Adds what it draws into to a pass. NO: a tile cannot be for both
 - (BOOL)joins:(struct Pass *)pass
 {
@@ -346,6 +754,7 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
         both.dropped &= both.colours[i].target != NULL ? ~(1u << i) : UINT32_MAX;
     }
     BroadcomV3D71TileSize(MAX(bytes, 4u), NO, &both.tileWidth, &both.tileHeight);
+    both.halves = NO; // (each job decides that itself)
     both.colours[0].storesCopy = its->storesCopy && own->storesCopy && its->copyAddress == own->copyAddress;
     if (_pass.right != 0) {
         const BOOL first = both.right == 0;
@@ -378,6 +787,7 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
 /// for the draws that say so themselves: a depth's offset and bounds, the stencil's test, how a colour is blended; and the first instance and vertex, which count for one draw.)
 + (BroadcomV3D71Job *)jobOf:(NSArray<BroadcomV3D71Job *> *)parts early:(const struct BroadcomV3D71Cells *)cells
 {
+    BROADCOMV3D71_PACE(Joins);
     BroadcomV3D71Job *const first = parts.firstObject, *const last = parts.lastObject, *const job = [BroadcomV3D71Job new];
     if (![self pass:&job->_pass of:parts]) {
         return nil;
@@ -386,10 +796,12 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
     job->_device = first->_device;
     job->_together = YES;
     job->_parts = (uint32_t)parts.count;
+    job->_foundIn = parts;
     BOOL windows = YES, all = YES;
-    NSMutableData *clips = [NSMutableData data], *reaches = [NSMutableData data];
+    NSMutableData *clips = [NSMutableData data], *reaches = [NSMutableData data], *puts = [NSMutableData data];
     NSMutableArray *kept = [NSMutableArray array];
     NSMutableArray *sampled = [NSMutableArray array];
+    NSMutableData *firstPuts = [NSMutableData data];
     job->_remade = [NSMutableSet set];
     CFMutableSetRef has = CFSetCreateMutable(NULL, 0, NULL); // (a buffer that is in the list twice has the caches written back twice)
     MTLRenderPassDescriptor *attachments = [first.attachments copy];
@@ -397,6 +809,12 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
         windows &= part.clips != nil;
         [clips appendData:part.clips ?: [NSData data]];
         [reaches appendData:part.reaches ?: [NSData data]]; // (what a later pass covers nobody sees of an earlier one, whatever that read in the tile)
+        const uint32_t firstPut = (uint32_t)(puts.length / sizeof(struct Put));
+        [firstPuts appendBytes:&firstPut length:sizeof(firstPut)];
+        [puts appendData:part.puts ?: [NSData data]];
+        if (part.puts == nil && puts.length != 0) { // of whose draws nothing is known: maybe they read what is there
+            ((struct Put *)puts.mutableBytes)[puts.length / sizeof(struct Put) - 1].unknown = YES;
+        }
         all &= part.reachesAll;
         for (id one in part->_kept) {
             if (!CFSetContainsValue(has, (__bridge const void *)one)) {
@@ -405,6 +823,9 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
             }
         }
         [sampled addObjectsFromArray:part.sampled ?: @[]];
+        if (cells != NULL) {
+            [part getsAllCopies]; // (all of its draws are drawn)
+        }
         [job->_remade unionSet:part->_remade ?: [NSSet set]];
         for (uint32_t i = 1; i < part->_pass.targets; i++) {
             if (part->_pass.colours[i].target != NULL) {
@@ -416,6 +837,8 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
     job->_kept = kept;
     job.sampled = sampled;
     job->_isReady = YES; // each of them was when its turn came
+    job->_partsUnmade = cells == NULL ? parts : nil; // but for these, until it is known which draws are left out
+    job->_firstPuts = firstPuts;
     job.attachments = attachments;
     BroadcomV3D71Texture *const texture = [first picture]; // as in the attachments: others over the same surface have the same copy
     if (!pass->colours[0].storesCopy) { // (nothing had sampled the picture yet when the first of them was encoded; or its copy got other memory since)
@@ -440,6 +863,7 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
     } else {
         job.written = @[texture];
         job.reaches = reaches.length != 0 ? reaches : nil;
+        job.puts = puts; // (what is drawn early is there to be read, so of that nothing is left out)
         job.reachesAll = all;
         job.clips = windows ? clips : nil;
     }
@@ -487,6 +911,7 @@ BOOL BroadcomV3D71MakesByGPU(BroadcomV3D71Texture *texture, const struct Broadco
 /// Each of them has a list of its own again, which ends, and its own windows
 + (void)partsAgain:(NSArray<BroadcomV3D71Job *> *)parts
 {
+    BROADCOMV3D71_PACE(Joins);
     for (BroadcomV3D71Job *part in parts) {
         part.tail[0] = V3D71_FLUSH_opcode;
         const struct Clip *const clips = part.clips.bytes;
@@ -517,11 +942,13 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
 /// copy, would not do: the records of the passes after it have the old address already, those of command buffers too that are only encoded yet.) NO: there is no memory
 - (BOOL)setsAside:(BroadcomV3D71Texture *)texture
 {
+    BROADCOMV3D71_PACE(Aside);
     BroadcomV3D71Memory *const from = texture.sampledMemory;
     BroadcomV3D71Memory *const to = [BroadcomV3D71Memory memoryForJobWithLength:from.length device:_device];
     if (from == nil || to == nil) {
         return NO;
     }
+    to.hasPicture = YES;
     [from cpuBegins];
     memcpy(to.contents, from.contents, from.length);
     [to cpuWrote:NSMakeRange(0, from.length)];
@@ -536,12 +963,14 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
         }
     }
     _kept = BroadcomV3D71Joined(_kept, nil, to);
+    BroadcomV3D71PaceCounts(kPaceSetAside, from.length);
     return YES;
 }
 
 /// In which cells of the picture one of its draws may read
 - (BroadcomV3D71Asks *)asksOf:(const struct BroadcomV3D71Place *)picture
 {
+    BROADCOMV3D71_PACE(Looks);
     static BroadcomV3D71Asks *nothing;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -608,12 +1037,15 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
         BOOL pass;
     } *_rows;
     uint64_t _took, _ran; // for the lines: nanoseconds in -runsFrom:error:, and of these in the jobs
+    BroadcomV3D71Texture *_waits;                    // into which passes wait now, or nil
+    NSMutableArray<BroadcomV3D71Texture *> *_wanted; // whose copies stay as they are for them (-keepsCopy:)
+    NSMutableArray<NSArray<BroadcomV3D71Job *> *> *_left; // passes that only clear and were not run, each with the one that begins with its colour, until that has run
 }
 
 + (BOOL)isOn
 {
     askOnce();
-    return gOn.copies || gOn.joins;
+    return gOn.copies || gOn.joins || gOn.clears;
 }
 
 + (void)leavesAlone:(NSArray<BroadcomV3D71Job *> *)jobs
@@ -724,10 +1156,11 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
     return [names componentsJoinedByString:@" "];
 }
 
-/// Whether the copy of a picture is to be stored by the job that comes before `next`, which draws into it. `plain`: that one only draws. `asked`: as a later job of this buffer reads it, and to make
+/// Whether the copy of a picture is to be stored by `drawing`, the job that comes before `next` and draws into it. `plain`: that one only draws. `asked`: as a later job of this buffer reads it, and to make
 /// right for that one what the copy lacks would take longer
-- (BOOL)storesCopyOf:(BroadcomV3D71Texture *)texture from:(NSUInteger)next plain:(BOOL)plain asked:(BOOL *)asked
+- (BOOL)storesCopyOf:(BroadcomV3D71Texture *)texture by:(BroadcomV3D71Job *)drawing from:(NSUInteger)next plain:(BOOL)plain asked:(BOOL *)asked
 {
+    BROADCOMV3D71_PACE(Tracks);
     *asked = NO;
     if (!gOn.copies) {
         return YES;
@@ -761,7 +1194,8 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
             return YES;
         }
     }
-    if (BroadcomV3D71TakesToMake(texture, &all) > MAX(texture.cellsOfPass, 1u) * kStoreCopy) {
+    const double make = BroadcomV3D71TakesToMake(texture, &all);
+    if (make != 0 && make > takesToStoreAll(drawing, texture, make)) {
         *asked = YES;
         return YES;
     }
@@ -771,6 +1205,7 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
 /// The pictures that a job loads and stores, and stores for sampling as well: from here on what their copies lack is noted
 - (void)tracks:(BroadcomV3D71Job *)job from:(NSUInteger)next plain:(BOOL)plain
 {
+    BROADCOMV3D71_PACE(Tracks);
     const struct Pass pass = job.pass;
     if (job.layers != nil || pass.layers > 1 || pass.samples4 || job.edges.count != 0 || job.attachments == nil) {
         return;
@@ -793,7 +1228,7 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
         }
         BroadcomV3D71Tracked *tracked = [BroadcomV3D71Tracked new];
         tracked->texture = texture;
-        const BOOL stores = [self storesCopyOf:texture from:next plain:plain asked:&tracked->asked] && c->storesCopy;
+        const BOOL stores = [self storesCopyOf:texture by:job from:next plain:plain asked:&tracked->asked] && c->storesCopy;
         job.tracked = BroadcomV3D71Joined(job.tracked, nil, tracked);
         if (!stores && c->storesCopy) {
             [job leavesOutCopy:i of:texture];
@@ -812,6 +1247,7 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
 /// Of a pass that samples such a picture: where it reads. Only there the copy is made right, when the job gets ready
 - (void)asks:(BroadcomV3D71Job *)job
 {
+    BROADCOMV3D71_PACE(Looks);
     if (job.sampled.count == 0 || [job makesWhatIsLate] != nil || ![job onlyDraws]) {
         return;
     }
@@ -826,13 +1262,65 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
     }
 }
 
+/// A pass that only clears is not run if the next that touches that memory goes on with the picture: that one begins with the colour. (Core Animation clears the glass's picture, finds that it needs the background first,
+/// ends the pass, and comes back when it has that: one job, a store of all tiles into both orders, and their load, for one colour.) Asked when its turn has come, as only then is it known what the passes after it read;
+/// and as far as only passes come that do nothing but draw. If the other one does not come to it, as something before it failed, it runs at the end
+- (BOOL)leavesOutClear:(NSUInteger)k
+{
+    BROADCOMV3D71_PACE(Chooses);
+    BroadcomV3D71Job *const clear = _jobs[k];
+    if (!gOn.clears || BroadcomV3D71IsOff(kBroadcomV3D71OffClears) || ![clear clearsOnly]) { // (nor one whose picture a pass reads as a buffer: -onlyDraws)
+        return NO;
+    }
+    const struct BroadcomV3D71Place place = BroadcomV3D71PlaceOf([clear picture]);
+    for (NSUInteger i = k + 1; i < MIN(_jobs.count, k + 1 + kMostAhead); i++) {
+        BroadcomV3D71Job *const job = _jobs[i];
+        if (!_rows[i].pass || [job makesWhatIsLate] != nil || metBy([job samples], &place) != NULL) {
+            return NO;
+        }
+        if (metBy(_rows[i].into, &place) != NULL) {
+            if (![job beginsWith:clear]) {
+                return NO;
+            }
+            const uint32_t cells = (clear.pass.width + 63) / 64 * ((clear.pass.height + 63) / 64);
+            _left = _left ?: [NSMutableArray array];
+            [_left addObject:@[clear, job]];
+            clear->_drawnWith = YES;
+            atomic_fetch_add_explicit(&gCounted.clears, 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&gCounted.clearedCells, cells, memory_order_relaxed);
+            if (_lines != nil) {
+                [self says:[NSString stringWithFormat:@"P%02lu is not run: P%02lu begins with its colour, %u areas of 64 x 64", (unsigned long)k, (unsigned long)i, cells]];
+            }
+            return YES;
+        }
+        if (![job onlyDraws]) {
+            return NO; // it may write by other ways, and what it writes others may read
+        }
+    }
+    return NO;
+}
+
+/// A job has run: a clear that was left out for it is done with, unless the GPU drew nothing of it
+- (void)hasRun:(BroadcomV3D71Job *)job
+{
+    for (NSUInteger i = _left.count; i-- > 0;) {
+        if (_left[i][1] == job && !job->_undrawn) {
+            [_left removeObjectAtIndex:i];
+        }
+    }
+}
+
 /// Runs a job that is one of the buffer's, by itself
 - (NSError *)runs:(NSUInteger)k
 {
+    if ([self leavesOutClear:k]) {
+        return nil;
+    }
     BroadcomV3D71Job *const job = _jobs[k];
     [self asks:job];
     [self tracks:job from:k + 1 plain:[job onlyDraws]];
     NSError *error = _run(job);
+    [self hasRun:job];
     if (error != nil) {
         _fault(@[job]);
     }
@@ -843,6 +1331,7 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
 /// too, and would make it anew where it is, as soon as somebody has drawn into its memory by whatever texture. `aside`: the bytes of that
 - (NSString *)whyNot:(BroadcomV3D71Job *)job before:(NSArray<BroadcomV3D71Job *> *)parts now:(BOOL)now aside:(NSUInteger *)aside
 {
+    BROADCOMV3D71_PACE(Chooses);
     const struct Places into = [job into], samples = [job samples];
     for (NSUInteger i = 0; i < into.count + samples.count; i++) {
         const BOOL writes = i < into.count;
@@ -858,10 +1347,26 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
                 if (one->inPlace) {
                     return @"writes what an earlier one samples, which has no copy";
                 }
+                if ([part lacksCopyOf:one->texture]) {
+                    if (!writes) {
+                        continue; // (nobody has written it since that one's turn came: both want the same copy)
+                    }
+                    if (now) {
+                        [part getsCopyOf:one->texture]; // as it is before that, and then it is set aside as any other
+                    }
+                }
                 current = !writes && its->texture.copyIsCurrent;
                 BroadcomV3D71Memory *const memory = one->texture.sampledMemory;
                 const enum HasRecord has = current || memory == nil ? kHasNone : [part hasRecordOf:one->texture.copyForSampling in:memory];
                 if (has == kHasNone) {
+                    continue;
+                }
+                if (has == kHasRecord && writes && one->copy != its->copy && gOn.keeps && !BroadcomV3D71IsOff(kBroadcomV3D71OffKeeps)) {
+                    // Another texture is drawn over the bytes of the one that the earlier pass samples, and has a copy of its own: the copy that is looked up needs only to stay what it is, and the next one who samples
+                    // that texture has to come after it. (WindowServer draws a round corner of 116 x 116 pixels over the first bytes of a toolbar's strip of 1480 x 168, all of which it has just used)
+                    if (now) {
+                        [self wants:one->texture];
+                    }
                     continue;
                 }
                 if (has == kHasUnknown || memory.length > kMostAside || (now && ![part setsAside:one->texture])) {
@@ -871,14 +1376,78 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
                 atomic_fetch_add_explicit(&gCounted.aside, now, memory_order_relaxed);
             }
         }
+        if (now && !current) { // (it samples or draws the texture itself, and every earlier one has its own by now)
+            [self letsGoOf:its->copy];
+        }
     }
     return nil;
 }
 
-/// Whether it is worth while to draw these cells early, and to set so many bytes aside, so that the passes that wait and the next can be one: `pass`
-- (BOOL)pays:(const struct BroadcomV3D71Cells *)cells aside:(NSUInteger)aside for:(const struct Pass *)pass into:(BroadcomV3D71Texture *)texture
+- (void)wants:(BroadcomV3D71Texture *)texture
+{
+    for (BroadcomV3D71Texture *one in _wanted) {
+        if (one.copyForSampling == texture.copyForSampling) {
+            return;
+        }
+    }
+    _wanted = _wanted ?: [NSMutableArray array];
+    [_wanted addObject:texture];
+    [texture keepsCopy:YES];
+    atomic_fetch_add_explicit(&gCounted.kept, 1, memory_order_relaxed);
+}
+
+/// NULL: of all
+- (void)letsGoOf:(const void *)copy
+{
+    for (NSUInteger i = _wanted.count; i-- > 0;) {
+        if (copy == NULL || (__bridge const void *)_wanted[i].copyForSampling == copy) {
+            [_wanted[i] keepsCopy:NO];
+            [_wanted removeObjectAtIndex:i];
+        }
+    }
+}
+
+/// Whichever way: the passes are drawn, or have failed
+- (void)waitEnds
+{
+    [_waits waits:NO];
+    _waits = nil;
+    [self letsGoOf:NULL];
+}
+
+/// The job that ends the wait of these passes anyway before the pass after `last` could join them, as it writes over what one of them samples, or NSNotFound. Then a job begins behind `last` whether that is drawn with
+/// them or not, and it may as well begin with it: nothing has to be drawn early for that. (What ends any wait, whoever waits, is no reason: a kernel, say. Nor is it if no such pass comes.)
+- (NSUInteger)endOf:(NSArray<BroadcomV3D71Job *> *)parts behind:(NSUInteger)last into:(BroadcomV3D71Texture *)texture
+{
+    const struct BroadcomV3D71Place place = BroadcomV3D71PlaceOf(texture);
+    const NSUInteger end = MIN(_jobs.count, last + 1 + kMostAhead);
+    NSUInteger after = last + 1, aside = 0;
+    while (after < end && _rows[after].pass && metBy(_rows[after].into, &place) == NULL) {
+        after++;
+    }
+    for (NSUInteger k = last + 1; after < end && _rows[after].pass && k <= after; k++) {
+        if (![_jobs[k] onlyDraws] || [_jobs[k] makesWhatIsLate] != nil) {
+            return NSNotFound;
+        }
+        if ([self whyNot:_jobs[k] before:parts now:NO aside:&aside] != nil) {
+            return k;
+        }
+    }
+    return NSNotFound;
+}
+
+/// Whether it is worth while to draw these cells early, and to set so many bytes aside, so that `parts`, which wait, and the next can be one: `pass`. `says`: the reckoning, if there are `_lines`
+- (BOOL)pays:(const struct BroadcomV3D71Cells *)cells aside:(NSUInteger)aside of:(NSArray<BroadcomV3D71Job *> *)parts and:(NSUInteger)last for:(const struct Pass *)pass into:(BroadcomV3D71Texture *)texture
+        says:(NSString *__autoreleasing *)says
 {
     const BOOL reads = !BroadcomV3D71NoCells(cells);
+    if (gOn.follows) { // so that the jobs take the boxes that were found here (-boxesOf:is:looks:into:most:), whatever is decided
+        struct BroadcomV3D71Cells all = {0};
+        uint32_t most = UINT32_MAX;
+        for (BroadcomV3D71Job *part in [parts arrayByAddingObject:_jobs[last]]) {
+            [part addsReached:&all among:NULL until:UINT32_MAX following:&most];
+        }
+    }
     if (gOn.always || (!reads && aside == 0)) {
         return YES;
     }
@@ -890,10 +1459,52 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
         const uint32_t down = (MIN((uint32_t)around.bottom, pass->height) + pass->tileHeight - 1) / pass->tileHeight;
         early += kJob + kSortTile * across * down + BroadcomV3D71CellsInGroups(cells, across, down, pass->tileWidth, pass->tileHeight) * (kLoad + kStoreCopy + kDrawCell);
     }
-    // Else there is a job more, and half of what a pass draws, as far as was seen, is loaded and stored by the next again. And if the copy is not stored anyway, what is read has to get there
-    const uint32_t known = texture.cellsOfPass, drawn = known != 0 ? known : frame / 8;
-    const double read = !gOn.copies || !texture.sparesCopy ? drawn / 2 * kStoreCopy : reads ? MIN(BroadcomV3D71TakesToMake(texture, cells), drawn * kStoreCopy) : 0;
-    return early < kJob + kSortTile * frame + drawn / 2 * (kLoad + kStore) + read;
+    // Else there is a job more, and what the passes that wait draw is loaded and stored by the next again, where that draws too. And what is read has to get into the copy
+    const uint32_t known = texture.cellsOfPass;
+    uint32_t drawn = known != 0 ? known : frame / 8;
+    const double job = kJob + kSortTile * frame, twice = kLoad + kStore;
+    if (!countsOwn()) {
+        // Half of what the last passes drew; and if the copy is not stored anyway, what is read of it
+        const double read = !gOn.copies || !texture.sparesCopy ? drawn / 2 * kStoreCopy : reads ? MIN(BroadcomV3D71TakesToMake(texture, cells), drawn * kStoreCopy) : 0;
+        return early < job + drawn / 2 * twice + read;
+    }
+    // All of it goes by this picture. What the last passes drew said no to a window that moves after a caret, and what comes of a no, two passes in the place of one, said it again and again
+    BroadcomV3D71Job *const next = _jobs[last];
+    const NSUInteger ends = [self endOf:parts behind:last into:texture];
+    if (ends != NSNotFound) {
+        if (_lines != nil) {
+            *says = [NSString stringWithFormat:@"P%02lu ends the wait behind it anyway, so no job would be spared", (unsigned long)ends];
+        }
+        return NO;
+    }
+    early *= kForOne;
+    if (early < job) {
+        return YES;
+    }
+    struct BroadcomV3D71Cells waiting = {0}, both = {0};
+    uint32_t vertices = kMostToDecide;
+    BOOL all = YES;
+    for (BroadcomV3D71Job *part in parts) {
+        all &= [part addsReached:&waiting among:NULL until:UINT32_MAX following:&vertices];
+    }
+    const uint32_t own = BroadcomV3D71CountCells(&waiting);
+    const double make = reads ? BroadcomV3D71TakesToMake(texture, cells) : 0;
+    double spares = job + MIN(own * kStoreCopyBeside, make);
+    vertices = kMostToDecide;
+    all &= early < spares || [next addsReached:&both among:&waiting until:(early - spares) / twice + 1 following:&vertices];
+    BroadcomV3D71MeetCells(&both, &waiting);
+    const uint32_t twiceDrawn = BroadcomV3D71CountCells(&both);
+    spares += twiceDrawn * twice;
+    if (early >= spares && !all) {
+        // Of some draws it is not known what they reach: half of what the last passes drew, or of what is known of these
+        drawn = MAX(drawn, own);
+        spares = MAX(spares, job + drawn / 2 * twice + MIN(drawn * kStoreCopyBeside, make));
+    }
+    if (_lines != nil) {
+        *says = [NSString stringWithFormat:@"%.2f ms early, of which %.0f %% count, for %.2f; %u areas wait, %u of them drawn by both%s", early / kForOne / 1e3, 100 * kForOne, spares / 1e3, own, twiceDrawn,
+                                           all ? "" : ", as far as is known"];
+    }
+    return early < spares;
 }
 
 /// Whether one pass more would make a job of them that takes the GPU too long
@@ -903,10 +1514,11 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
     return each == 0 ? parts > kMostUnknown && !gOn.always : parts * each > (BroadcomV3D71Rank() == kBroadcomV3D71RankHigh ? kMostTimeFirst : kMostTime);
 }
 
-/// The next pass from `next` on that can be drawn with `parts`, and in `cells` what the jobs before it read of their picture; `both`: with it, as one. NSNotFound: there is none, and `why` says why, if
-/// there are `_lines`
+/// The next pass from `next` on that can be drawn with `parts`, and in `cells` what the jobs before it read of their picture; `both`: with it, as one. NSNotFound: there is none. `why`, if there are `_lines`:
+/// why there is none, or why it pays
 - (NSUInteger)nextPart:(NSUInteger)next for:(NSArray<BroadcomV3D71Job *> *)parts reads:(struct BroadcomV3D71Cells *)cells as:(struct Pass *)both why:(NSString *__autoreleasing *)why
 {
+    BROADCOMV3D71_PACE(Chooses);
     BroadcomV3D71Texture *const texture = [parts.lastObject picture];
     const struct BroadcomV3D71Place place = BroadcomV3D71PlaceOf(texture);
     memset(cells, 0, sizeof(*cells));
@@ -970,10 +1582,13 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
     if (both->draws > kMostDraws) {
         NOPART(last, @"has too many draws for one job");
     }
-    if (![self pays:cells aside:aside for:both into:texture]) {
-        NOPART(last, @"would spare less than what is read before it costs");
+    NSString *reckoned = nil;
+    if (![self pays:cells aside:aside of:parts and:last for:both into:texture says:&reckoned]) {
+        atomic_fetch_add_explicit(&gCounted.notWorth, 1, memory_order_relaxed);
+        NOPART(last, ([NSString stringWithFormat:@"would spare less than what is read before it costs%@%@", reckoned != nil ? @": " : @"", reckoned ?: @""]));
     }
 #undef NOPART
+    *why = reckoned;
     return last;
 }
 
@@ -990,6 +1605,9 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
         }
         // (With too little memory for the tiles' lists nothing has been drawn yet: one after the other they need less at a time)
         if (error == nil || !one->_undrawn || parts.count == 1) {
+            for (BroadcomV3D71Job *part in one->_undrawn ? nil : parts) { // (none begins with the colour of a clear today: -whyNoPart)
+                [self hasRun:part];
+            }
             if (error != nil) {
                 _fault(parts);
             } else {
@@ -1012,6 +1630,9 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
         NSError *error = alone != nil ? _run(alone) : [NSError errorWithDomain:MTLCommandBufferErrorDomain code:MTLCommandBufferErrorOutOfMemory
                                                                       userInfo:@{NSLocalizedDescriptionKey : @"There was no memory for a render pass's lists."}];
         [BroadcomV3D71Job partsAgain:@[part]];
+        if (alone != nil && !alone->_undrawn) {
+            [self hasRun:part];
+        }
         if (error != nil) {
             [[part picture] writtenWithCopy:NO]; // (some may have been drawn early)
             _fault(@[part]);
@@ -1035,6 +1656,11 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
     return next;
 }
 
+static void waitEnds(__unsafe_unretained BroadcomV3D71Together *const *together)
+{
+    [*together waitEnds];
+}
+
 - (NSUInteger)drawsFrom:(NSUInteger)next error:(NSError **)error
 {
     BroadcomV3D71Job *const first = _jobs[next];
@@ -1049,6 +1675,9 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
     [self asks:first];
     *error = [first getsReady];
     next++;
+    __attribute__((cleanup(waitEnds), unused)) __unsafe_unretained BroadcomV3D71Together *const together = self;
+    _waits = texture;
+    [texture waits:YES];
     BOOL early = NO, goes = *error == nil;
     NSError *failed = nil; // of a job between them, which comes after the parts that are not drawn yet
     while (goes) {
@@ -1090,11 +1719,14 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
             atomic_fetch_add_explicit(&gCounted.early, 1, memory_order_relaxed);
             atomic_fetch_add_explicit(&gCounted.earlyCells, BroadcomV3D71CountCells(&cells), memory_order_relaxed);
             if (_lines != nil) {
-                [self says:[NSString stringWithFormat:@"EARLY %@: %@", [self namesOf:parts], [some drawnText]]];
+                [self says:[NSString stringWithFormat:@"EARLY %@: %@%@%@", [self namesOf:parts], [some drawnText], why != nil ? @"; it pays: " : @"", why ?: @""]];
             }
         }
         for (; next < part && goes; next++) {
             BroadcomV3D71Job *const job = _jobs[next];
+            if ([self leavesOutClear:next]) {
+                continue;
+            }
             if ([self whyNot:job before:parts now:YES aside:&aside] != nil) {
                 goes = NO;
                 break; // it runs when the parts are drawn
@@ -1103,6 +1735,7 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
             job->_isAhead = reads && [job asksOf:&place]->how > 0 ? texture.copyForSampling : nil;
             [self tracks:job from:next + 1 plain:YES];
             failed = _run(job);
+            [self hasRun:job];
             job->_isAhead = nil;
             if (failed != nil) {
                 _fault(@[job]);
@@ -1138,6 +1771,10 @@ enum HasRecord { kHasNone, kHasRecord, kHasUnknown };
 
 - (void)ends
 {
+    for (NSArray<BroadcomV3D71Job *> *pair in _left) { // (after a failure, of which the program is told already)
+        pair[0]->_drawnWith = NO;
+        (void)_run(pair[0]);
+    }
     for (BroadcomV3D71Texture *texture in _drawn) {
         [texture bufferEnds];
     }

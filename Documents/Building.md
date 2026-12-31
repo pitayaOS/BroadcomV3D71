@@ -79,8 +79,11 @@ A kernel collection contains Apple's code: do not publish one.
 
 Without them each user's programs compile a shader when it is first used and keep the result. A bundle can also come with programs that are already
 compiled. `tools/given.sh` makes them from what a running system has asked for with the start argument `v3dasked=1`; the comments at the top of the
-script describe the steps. They fit only the one build of the compiler that made them, and they are made from Apple's shaders, so such a bundle is not for
-publishing.
+script describe the steps. Without a compiler profile, run it as `PROFILE=none tools/given.sh make <folder>`. They fit every compiler that makes the same programs, whoever built it and where. They are made from Apple's shaders, so such a
+bundle is not for publishing.
+
+Kept programs have in their names which sources of the compiler made them. After a change of the compiler, `tools/made.sh <the bundle that others use>`
+compares what both make. If it is the same, `compiler/made.txt` says so, and everybody's kept programs stay in use after the update.
 
 ## Tests on the Mac
 

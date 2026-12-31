@@ -11,6 +11,7 @@
  * texture gives or on a loop's rounds (those that are left; short loops were written out before), one out of a buffer at a place that is no number, textures of three dimensions, cubes, a texture's
  * samples one by one. Which way a branch goes is not asked: what is looked up in any way of it counts. How a number is rounded on its way is for whoever walks the steps. */
 #include "compiler/nir/nir_builder.h"
+#include "mixing.h"
 #include "regions.h"
 
 enum { NOWHERE = 0xff, MOST_DEEP = 200 };
@@ -73,6 +74,10 @@ of_alu(struct walk *w, nir_scalar s, bool whole, unsigned depth)
 	const bool chooses = op == nir_op_bcsel;        /* its numbers are what who takes them makes of them */
 	if (inputs > 3 || (whole && bits != 32) || (!chooses && whole != (nir_alu_type_get_base_type(nir_op_infos[op].output_type) != nir_type_float)))
 		return NOWHERE;
+	/* a place that is put to the nearest 1/256 of a pixel: whoever walks the steps leaves an eighth of one for what the texture unit rounds, and this is less */
+	for (unsigned k = 0; k < 2 && op == nir_op_fadd; k++)
+		if (is_step(nir_scalar_chase_alu_src(s, k)))
+			return walk_to(w, nir_scalar_chase_alu_src(s, !k), false, depth + 1);
 	if (op == nir_op_fdot2 || op == nir_op_fdot3 || op == nir_op_fdot4) {
 		int sum = NOWHERE;
 		for (unsigned c = 0; c < nir_op_infos[op].input_sizes[0]; c++) {

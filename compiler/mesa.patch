@@ -13477,3 +13477,965 @@ For programs that take the place of another one while something is drawn with it
                  assert(inst->qpu.alu.add.output_pack == V3D_QPU_PACK_NONE);
  
                  const uint32_t packed =
+
+69. A fragment program may be told some numbers when it is settled how each number is calculated (nir_shader.when_settled, called by v3d_attempt_compile()): for a program that takes the place of
+another one while something is drawn with it, and has as constants what the other reads. What fast arithmetic has made of the function then stays as it is, and only the constants are worked out
+(only_alike, item 66). All that comes before that point goes as the strategy has it that the other program took (settled_by), whichever strategy the new one takes from there on: with other loops
+written out, or other values moved, fast arithmetic makes something else of the sums. And a program says whether the back end has rounded one of its constants to a half float with the processor's
+rounding (halves_rounded): what the GPU makes of that number is not known, and where the constant is only known later it is the GPU that rounds.
+
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -4596,9 +4596,36 @@
+         return nir_progress(progress, impl, nir_metadata_control_flow);
+ }
+ 
++/* BroadcomV3D71: what of a strategy bears on the arithmetic (nir_shader.settled_by) */
++struct settling {
++        bool disable_gcm, disable_loop_unrolling;
++        uint32_t max_tmu_spills, compile_strategy_idx;
++};
++
++static struct settling settling_of(uint32_t strategy);
++
++static struct settling
++settle_as(struct v3d_compile *c, struct settling way)
++{
++        const struct settling own = {
++                c->disable_gcm, c->disable_loop_unrolling,
++                c->max_tmu_spills, c->compile_strategy_idx,
++        };
++        c->disable_gcm = way.disable_gcm;
++        c->disable_loop_unrolling = way.disable_loop_unrolling;
++        c->max_tmu_spills = way.max_tmu_spills;
++        c->compile_strategy_idx = way.compile_strategy_idx;
++        return own;
++}
++
+ static void
+ v3d_attempt_compile(struct v3d_compile *c)
+ {
++        const bool as_other = c->s->settled_by != 0;
++        struct settling own = { 0 };
++        if (as_other)
++                own = settle_as(c, settling_of(c->s->settled_by - 1));
++
+         switch (c->s->info.stage) {
+         case MESA_SHADER_VERTEX:
+                 c->vs_key = (struct v3d_vs_key *) c->key;
+@@ -4776,6 +4803,12 @@
+                 NIR_PASS(_, c->s, nir_opt_cse);
+         }
+ 
++        /* BroadcomV3D71: from here on nobody calculates a float in another way */
++        if (as_other)
++                settle_as(c, own);
++        if (c->s->when_settled != NULL)
++                c->s->when_settled(c->s, c, c->s->settled_data);
++
+         NIR_PASS(_, c->s, nir_opt_uadd_carry, 32);
+ 
+         NIR_PASS(_, c->s, nir_lower_bool_to_int32);
+@@ -4942,6 +4975,18 @@
+ };
+ #define LADDER (ARRAY_SIZE(strategies) - 1)
+ 
++/* BroadcomV3D71 */
++static struct settling
++settling_of(uint32_t strategy)
++{
++        assert(strategy < ARRAY_SIZE(strategies));
++        return (struct settling) {
++                strategies[strategy].disable_gcm,
++                strategies[strategy].disable_loop_unrolling,
++                strategies[strategy].max_tmu_spills, strategy,
++        };
++}
++
+ /**
+  * If a particular optimization didn't make any progress during a compile
+  * attempt disabling it alone won't allow us to compile the shader successfully,
+@@ -5383,7 +5428,19 @@
+ 
+         MESA_TRACE_FUNC();
+ 
+-        for (int32_t strat = 0; strat < LADDER; strat++) {
++        /* BroadcomV3D71: the strategy that another program took, and no other */
++        const bool alone = s->settled_alone && s->settled_by != 0;
++        if (alone) {
++                const uint32_t only = s->settled_by - 1;
++                c = vir_compile_init(compiler, key, s,
++                                     debug_output, debug_output_data,
++                                     program_id, variant_id,
++                                     only, &strategies[only],
++                                     only == LADDER - 1);
++                v3d_attempt_compile(c);
++        }
++
++        for (int32_t strat = 0; strat < LADDER && !alone; strat++) {
+                 /* Once the 4-thread strategies are exhausted
+                  * compile_2t_strategies() will choose the best 2-thread
+                  * strategy.
+@@ -5484,6 +5541,7 @@
+ 
+         *out_prog_data = prog_data;
+         s->rounds_in_groups = c->s->rounds_in_groups; /* BroadcomV3D71 */
++        s->halves_rounded = c->s->halves_rounded;
+         s->groups_given_up = had_groups && s->rounds_in_groups == 0;
+         s->whole_given_up = had_whole && (c->s->whole_loops == 0 || c->spills + c->fills != 0);
+ 
+--- a/src/broadcom/compiler/vir_opt_constant_alu.c
++++ b/src/broadcom/compiler/vir_opt_constant_alu.c
+@@ -78,6 +78,10 @@
+                 const uint32_t packed =
+                         (((uint32_t)_mesa_float_to_half(values[1].f)) << 16) |
+                         _mesa_float_to_half(values[0].f);
++                /* BroadcomV3D71 */
++                c->s->halves_rounded |=
++                        fui(_mesa_half_to_float(packed & 0xffff)) != values[0].ui ||
++                        fui(_mesa_half_to_float(packed >> 16)) != values[1].ui;
+ 
+                 c->cursor = vir_after_inst(inst);
+                 unif = vir_uniform_ui(c, packed);
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -4394,6 +4394,18 @@
+     * 2: and some of the constants the other program does not know, with which this one has to agree */
+    uint8_t only_alike;
+ 
++   /* BroadcomV3D71: called for a fragment program when its arithmetic is what it will be and truths are
++    * truths yet (v3d_attempt_compile()): for numbers that are not to change how the rest is calculated.
++    * With `settled_by`, 1 more than the number of a strategy, all that comes before it goes as that one
++    * has it, whichever is tried: as in the program that this one has to agree with. `settled_alone`: and
++    * no other is tried. `compile`: the struct v3d_compile, for v3d_optimize_nir(). */
++   void (*when_settled)(struct nir_shader *s, void *compile, void *data);
++   void *settled_data;
++   uint8_t settled_by;
++   bool settled_alone;
++   /* BroadcomV3D71: the back end has rounded a constant to a half float beforehand, with the processor's rounding
++    * (vir_opt_constant_alu()): what the GPU makes of it nobody has asked */
++   bool halves_rounded;
+ 
+    /* BroadcomV3D71: the program is not tried with the order that saves registers: to compare the two */
+    bool first_order;
+--- a/src/compiler/nir/nir_clone.c
++++ b/src/compiler/nir/nir_clone.c
+@@ -856,6 +856,10 @@
+    ns->buffer_streams = s->buffer_streams;
+    ns->schedules = s->schedules;
+    ns->only_alike = s->only_alike;
++   ns->when_settled = s->when_settled;
++   ns->settled_data = s->settled_data;
++   ns->settled_by = s->settled_by;
++   ns->settled_alone = s->settled_alone;
+ 
+    clone_var_list(&state, &ns->variables, &s->variables);
+ 
+
+70. Of a shader whose constants are only worked out where any processor gives the same bits (only_alike, item 66) three things more are: the reciprocal of a power of two, which is another one whatever a
+GPU does with its last digit; the lesser and the greater of two numbers, unless one of them is 0, subnormal or NaN; and both of the numbers that a condition chooses from are looked at before an
+operation on the choice becomes a choice of two results, where only the first was. (nir_compares_alike() is nir_numbers_alike() now.) Without the first two a function that divides by a 1 which it has
+just chosen for itself came out otherwise than the program that is told of the 1 by fast arithmetic. Asked of a V3D 7.1.10: the reciprocals of 2^-126, 2^-25, 2^-24, 2^-14, 1/2, 1, 2 and 2^16 are exact.
+
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -7122,7 +7122,7 @@
+ 
+ /* BroadcomV3D71: whether the compiler may work out what this gives for constants: nir_shader.only_alike */
+ bool nir_folds_alike(const nir_shader *shader, const nir_alu_instr *alu);
+-bool nir_compares_alike(const nir_shader *shader, nir_op op, const nir_const_value *a, const nir_const_value *b);
++bool nir_numbers_alike(const nir_shader *shader, nir_op op, const nir_const_value *a, const nir_const_value *b);
+ bool nir_keeps_nan(const nir_alu_instr *alu, bool sign);
+ nir_def *nir_try_constant_fold_alu(nir_builder *b, nir_alu_instr *alu);
+ 
+--- a/src/compiler/nir/nir_loop_analyze.c
++++ b/src/compiler/nir/nir_loop_analyze.c
+@@ -713,7 +713,7 @@
+       }
+    }
+ 
+-   if (!nir_compares_alike(nir_cf_node_get_function(&alu->instr.block->cf_node)->function->shader, alu->op, &src[0], &src[1]))
++   if (!nir_numbers_alike(nir_cf_node_get_function(&alu->instr.block->cf_node)->function->shader, alu->op, &src[0], &src[1]))
+       return false;
+    nir_eval_const_opcode(alu->op, dest, NULL, 1, bit_size, src_ptrs, execution_mode);
+ 
+--- a/src/compiler/nir/nir_opt_constant_folding.c
++++ b/src/compiler/nir/nir_opt_constant_folding.c
+@@ -98,8 +98,8 @@
+    return alu->op != nir_op_fneg;
+ }
+ 
+-/* BroadcomV3D71: whole numbers, and of floats what IEEE 754 leaves no choice in. Not even fmin and
+- * fmax, which may take either of two zeros.
++/* BroadcomV3D71: whole numbers, and of floats what IEEE 754 leaves no choice in. Of reciprocals, fmin
++ * and fmax those of some numbers: nir_numbers_alike() is asked too.
+  */
+ bool
+ nir_folds_alike(const nir_shader *shader, const nir_alu_instr *alu)
+@@ -109,6 +109,7 @@
+    switch (alu->op) {
+    case nir_op_fadd: case nir_op_fsub: case nir_op_fmul: case nir_op_fneg: case nir_op_fabs:
+    case nir_op_flt: case nir_op_fge: case nir_op_feq: case nir_op_fneu:
++   case nir_op_frcp: case nir_op_fmin: case nir_op_fmax:
+       return alu->src[0].src.ssa->bit_size == 32;
+    case nir_op_f2f32:
+       return alu->src[0].src.ssa->bit_size == 16;
+@@ -137,20 +138,27 @@
+    return true;
+ }
+ 
+-/* BroadcomV3D71: whether two floats are compared alike by any processor. One might take -0 for less
+- * than 0, or a subnormal number for 0.
++/* BroadcomV3D71: whether any processor makes the same of these very numbers. Two are not compared
++ * alike by all: one might take -0 for less than 0, or a subnormal number for 0. The lesser or the
++ * greater of two is, unless one of them is 0, subnormal or NaN. And a power of two has another one as its
++ * reciprocal, which every V3D that was asked gives to the last bit, while others are off by a step
++ * now and then; not where it would be subnormal.
+  */
+ bool
+-nir_compares_alike(const nir_shader *shader, nir_op op, const nir_const_value *a, const nir_const_value *b)
++nir_numbers_alike(const nir_shader *shader, nir_op op, const nir_const_value *a, const nir_const_value *b)
+ {
+-   if (!shader->only_alike || (op != nir_op_flt && op != nir_op_fge && op != nir_op_feq && op != nir_op_fneu))
++   if (!shader->only_alike)
+       return true;
+-   const uint32_t numbers[2] = { a->u32, b->u32 };
+-   for (unsigned i = 0; i < 2; i++) {
+-      if ((numbers[i] & 0x7f800000) == 0 && numbers[i] != 0)
+-         return false;
++   switch (op) {
++   case nir_op_flt: case nir_op_fge: case nir_op_feq: case nir_op_fneu:
++      return ((a->u32 & 0x7f800000) != 0 || a->u32 == 0) && ((b->u32 & 0x7f800000) != 0 || b->u32 == 0);
++   case nir_op_fmin: case nir_op_fmax:
++      return (a->u32 & 0x7fffffff) - 0x00800000 <= 0x7f000000 && (b->u32 & 0x7fffffff) - 0x00800000 <= 0x7f000000;
++   case nir_op_frcp:
++      return (a->u32 & 0x007fffff) == 0 && (a->u32 >> 23 & 255) - 1 <= 252;
++   default:
++      return true;
+    }
+-   return true;
+ }
+ 
+ /* BroadcomV3D71: whether all that takes this float makes a NaN of its own of any NaN */
+@@ -289,7 +297,7 @@
+       bit_size = 32;
+ 
+    for (unsigned j = 0; j < alu->def.num_components; j++) {
+-      if (!nir_compares_alike(b->shader, alu->op, &src[0][j], &src[1][j]))
++      if (!nir_numbers_alike(b->shader, alu->op, &src[0][j], &src[1][j]))
+          return NULL;
+    }
+ 
+@@ -300,7 +308,8 @@
+    /* At least one source is a bcsel with two constants. Fold the ALU twice
+     * and create a new bcsel, selecting between the folded values.
+     */
+-   nir_def *then_const = const_value_for_alu(b, alu, bit_size, src);
++   nir_const_value other[NIR_ALU_MAX_INPUTS][NIR_MAX_VEC_COMPONENTS];
++   memcpy(other, src, sizeof(other));
+ 
+    /* Create second bcsel constant. */
+    for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
+@@ -310,10 +319,16 @@
+ 
+       nir_load_const_instr *load_const = nir_src_as_load_const(bcsel_alu->src[2].src);
+       for (unsigned j = 0; j < nir_ssa_alu_instr_src_components(alu, i); j++) {
+-         src[i][j] = load_const->value[bcsel_alu->src[2].swizzle[alu->src[i].swizzle[j]]];
++         other[i][j] = load_const->value[bcsel_alu->src[2].swizzle[alu->src[i].swizzle[j]]];
+       }
+    }
+-   nir_def *else_const = const_value_for_alu(b, alu, bit_size, src);
++   /* (BroadcomV3D71: before anything is written) */
++   for (unsigned j = 0; j < alu->def.num_components; j++) {
++      if (!nir_numbers_alike(b->shader, alu->op, &other[0][j], &other[1][j]))
++         return NULL;
++   }
++   nir_def *then_const = const_value_for_alu(b, alu, bit_size, src);
++   nir_def *else_const = const_value_for_alu(b, alu, bit_size, other);
+ 
+    return nir_bcsel(b, bcsel, then_const, else_const);
+ }
+
+71. A fragment program that has given up all of its sixteen pixels goes on at its end (v3d_nir_end_early() and ntq_end_early() in nir_to_vir.c), where the tile gets nothing of them, as ever, but where
+it does not have to calculate a colour for nobody. For a line that is drawn as a large rectangle and looks up how far each pixel is from it: 128 instructions become 70 for all pixels beside the line,
+and 113 on it. What decides who stays is put first and all else behind it, and the order of instructions keeps to that (nir_schedule_options.discards_end). The branch costs all other
+pixels something, and nothing is put in order across it: so it is taken only where a third of the function is behind the question and a quarter before it, and compiler/pipeline.c makes the program
+the other way too and compares (nir_shader.ends_as_written, ended_early). What reads the tile stays before the question, so that every pixel reads all of it or none does. The branch asks the lanes
+that are left (V3D_QPU_MSFIGN_P): whether it sees the mask before or after the pixels are given up makes no difference, as those that go are just the ones with the condition. Not in functions that
+write memory, and not under a condition of its own.
+
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -4388,7 +4388,182 @@
+         vir_MOV_dest(c, vir_reg(QFILE_MAGIC, V3D_QPU_WADDR_SYNCB), tsy_conf);
+ }
+ 
++/* BroadcomV3D71: a fragment program may give up pixels at a place where all that
++ * is left is work for nothing if it has given up all sixteen: a line drawn as a
++ * large rectangle, of which it looks up how far each pixel is from it. It goes on
++ * at its end then, where the tile gets nothing of such pixels, as ever.
++ *
++ * How often that happens nobody knows here, and those that go on pay for the
++ * branch. So it is done only where much is behind it, a third of the program at
++ * least, and where the question itself takes a quarter: a function that asks a
++ * number from its vertices first of all cuts an edge off, and most pixels stay.
++ */
++enum { ENDS_WITH = 64, LOOKUPS_COUNT = 8 };
++
++static unsigned
++work_of(const nir_instr *instr)
++{
++        switch (instr->type) {
++        case nir_instr_type_tex:
++                return LOOKUPS_COUNT;
++        case nir_instr_type_alu:
++                return !nir_op_is_vec_or_mov(nir_instr_as_alu(instr)->op);
++        default:
++                return 0;
++        }
++}
++
++/* The condition is not a constant, or the other pixels would be known to go on */
++static bool
++gives_up_pixels(const nir_instr *instr)
++{
++        if (instr->type != nir_instr_type_intrinsic)
++                return false;
++        const nir_intrinsic_op op = nir_instr_as_intrinsic(instr)->intrinsic;
++        return op == nir_intrinsic_terminate_if || op == nir_intrinsic_demote_if;
++}
++
++static bool
++is_outside_of_all(const nir_block *block)
++{
++        return block->cf_node.parent->type == nir_cf_node_function;
++}
++
++/* Whether so much is behind an instruction, counting `beside` too, which comes
++ * before it as yet
++ */
++static bool
++is_much_behind(nir_shader *s, const nir_instr *from, unsigned beside)
++{
++        unsigned all = 0, behind = beside;
++        bool passed = false;
++        nir_foreach_block(block, nir_shader_get_entrypoint(s)) {
++                nir_foreach_instr(instr, block) {
++                        const unsigned work = work_of(instr);
++                        all += work;
++                        behind += passed ? work : 0;
++                        passed |= instr == from;
++                }
++        }
++        return behind >= ENDS_WITH && 3 * behind >= all && 4 * (all - behind) >= all;
++}
++
++static bool
++mark_needed(nir_src *src, void *data)
++{
++        nir_instr *instr = nir_def_instr(src->ssa);
++        if (instr->block == data)
++                instr->pass_flags = 1;
++        return true;
++}
++
++/* Whether it may as well be done later in its block, or not at all. Not what reads
++ * the tile: every pixel does that, as in a program without a jump, and no word of
++ * it is on one side of the jump alone.
++ */
++static bool
++can_wait(const nir_instr *instr)
++{
++        if (instr->type == nir_instr_type_intrinsic) {
++                switch (nir_instr_as_intrinsic(instr)->intrinsic) {
++                case nir_intrinsic_load_ubo:
++                case nir_intrinsic_load_uniform:
++                case nir_intrinsic_load_input:
++                case nir_intrinsic_ddx: case nir_intrinsic_ddx_fine: case nir_intrinsic_ddx_coarse:
++                case nir_intrinsic_ddy: case nir_intrinsic_ddy_fine: case nir_intrinsic_ddy_coarse:
++                        return true;
++                default:
++                        return false;
++                }
++        }
++        return instr->type == nir_instr_type_alu || instr->type == nir_instr_type_tex ||
++               instr->type == nir_instr_type_load_const || instr->type == nir_instr_type_undef;
++}
++
++/* Finds out whether there is such a place, and puts behind it what is before it
++ * in the same block and not needed to decide who stays
++ */
++bool
++v3d_nir_end_early(nir_shader *s, struct v3d_compile *c)
++{
++        nir_function_impl *impl = nir_shader_get_entrypoint(s);
++        bool progress = false;
++        if (s->info.writes_memory) /* the order counts there */
++                return nir_no_progress(impl);
++        nir_foreach_block(block, impl) {
++                if (!is_outside_of_all(block))
++                        continue;
++                nir_foreach_instr_safe(end, block) {
++                        if (!gives_up_pixels(end))
++                                continue;
++                        nir_foreach_instr(instr, block)
++                                instr->pass_flags = 0;
++                        nir_foreach_src(end, mark_needed, block);
++                        unsigned beside = 0;
++                        for (nir_instr *instr = nir_instr_prev(end); instr; instr = nir_instr_prev(instr)) {
++                                if (instr->type == nir_instr_type_phi)
++                                        break;
++                                if (!instr->pass_flags && can_wait(instr)) {
++                                        beside += work_of(instr);
++                                        continue;
++                                }
++                                instr->pass_flags = 1;
++                                nir_foreach_src(instr, mark_needed, block);
++                        }
++                        if (!is_much_behind(s, end, beside))
++                                continue;
++                        c->ends_early = true;
++                        /* from the last on, each right behind the place */
++                        for (nir_instr *instr = nir_instr_prev(end), *before; instr; instr = before) {
++                                before = nir_instr_prev(instr);
++                                if (instr->type == nir_instr_type_phi)
++                                        break;
++                                if (instr->pass_flags)
++                                        continue;
++                                nir_instr_move(nir_after_instr(end), instr);
++                                progress = true;
++                        }
++                }
++        }
++        return nir_progress(progress, impl, nir_metadata_control_flow);
++}
++
++/* The program is at such a place, and the flags say who has just been given up: the
++ * branch looks at the others that are left alone, and there may be none
++ */
+ static void
++ntq_end_early(struct v3d_compile *c, enum v3d_qpu_cond gone)
++{
++        if (c->end_block == NULL) {
++                c->end_block = vir_new_block(c);
++                c->thrsw_before_end = c->last_thrsw;
++        }
++        struct qinst *branch = vir_BRANCH(c, gone == V3D_QPU_COND_IFA ?
++                                             V3D_QPU_BRANCH_COND_ALLA :
++                                             V3D_QPU_BRANCH_COND_ALLNA);
++        branch->qpu.branch.msfign = V3D_QPU_MSFIGN_P;
++        struct qblock *rest = vir_new_block(c);
++        vir_link_blocks(c->cur_block, c->end_block);
++        vir_link_blocks(c->cur_block, rest);
++        vir_set_emit_block(c, rest);
++}
++
++/* Where all of them meet again. Who jumped has not come by the thread switches since
++ * then, and the last one of a program has to be one that everybody comes by.
++ */
++static void
++ntq_meet_at_end(struct v3d_compile *c)
++{
++        if (c->end_block == NULL)
++                return;
++        c->s->ended_early = true;
++        if (c->last_thrsw != c->thrsw_before_end)
++                c->last_thrsw_at_top_level = false;
++        vir_link_blocks(c->cur_block, c->end_block);
++        vir_set_emit_block(c, c->end_block);
++}
++
++static void
+ ntq_emit_intrinsic(struct v3d_compile *c, nir_intrinsic_instr *instr)
+ {
+         switch (instr->intrinsic) {
+@@ -4629,6 +4804,9 @@
+ 
+                 vir_set_cond(vir_SETMSF_dest(c, vir_nop_reg(),
+                                              vir_uniform_ui(c, 0)), cond);
++                if (c->ends_early && !c->in_control_flow &&
++                    is_much_behind(c->s, &instr->instr, 0))
++                        ntq_end_early(c, cond);
+                 break;
+         }
+ 
+@@ -6254,6 +6432,7 @@
+         }
+ 
+         nir_to_vir(c);
++        ntq_meet_at_end(c);
+ 
+         bool restore_scoreboard_lock = false;
+         struct qinst *restore_last_thrsw;
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -977,6 +977,14 @@
+          * flow.
+          */
+         bool emitted_discard;
++
++        /* BroadcomV3D71: a fragment program goes on at its end as soon as it has
++         * given up all of its pixels (v3d_nir_end_early()): the block there, once
++         * there is a jump to it, and the last thread switch before the first one.
++         */
++        bool ends_early;
++        struct qblock *end_block;
++        struct qinst *thrsw_before_end;
+ };
+ 
+ struct v3d_uniform_list {
+@@ -1154,6 +1162,7 @@
+                                              uint32_t max_inline_uniform_buffers);
+ void v3d_compiler_free(const struct v3d_compiler *compiler);
+ void v3d_optimize_nir(struct v3d_compile *c, struct nir_shader *s);
++bool v3d_nir_end_early(nir_shader *s, struct v3d_compile *c);
+ 
+ /* The QPU prefetches the instruction after the one it executes, so the
+  * buffer holding the shader code needs this much space after the last
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -4808,6 +4808,8 @@
+                 settle_as(c, own);
+         if (c->s->when_settled != NULL)
+                 c->s->when_settled(c->s, c, c->s->settled_data);
++        if (c->s->info.stage == MESA_SHADER_FRAGMENT && !c->s->ends_as_written)
++                NIR_PASS(_, c->s, v3d_nir_end_early, c);
+ 
+         NIR_PASS(_, c->s, nir_opt_uadd_carry, 32);
+ 
+@@ -4865,6 +4867,8 @@
+ 
+                 .instr_delay_cb = v3d_instr_delay_cb,
+                 .instr_delay_cb_data = c,
++
++                .discards_end = c->ends_early, /* BroadcomV3D71 */
+         };
+         /* BroadcomV3D71 */
+         if (c->s->lookups_shared) {
+@@ -5542,6 +5546,7 @@
+         *out_prog_data = prog_data;
+         s->rounds_in_groups = c->s->rounds_in_groups; /* BroadcomV3D71 */
+         s->halves_rounded = c->s->halves_rounded;
++        s->ended_early = c->s->ended_early;
+         s->groups_given_up = had_groups && s->rounds_in_groups == 0;
+         s->whole_given_up = had_whole && (c->s->whole_loops == 0 || c->spills + c->fills != 0);
+ 
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -4406,6 +4406,9 @@
+    /* BroadcomV3D71: the back end has rounded a constant to a half float beforehand, with the processor's rounding
+     * (vir_opt_constant_alu()): what the GPU makes of it nobody has asked */
+    bool halves_rounded;
++   /* BroadcomV3D71: a fragment program runs to its end also when it has no pixel left; and whether the one
++    * that was made does not (v3d_nir_end_early()) */
++   bool ends_as_written, ended_early;
+ 
+    /* BroadcomV3D71: the program is not tried with the order that saves registers: to compare the two */
+    bool first_order;
+--- a/src/compiler/nir/nir_clone.c
++++ b/src/compiler/nir/nir_clone.c
+@@ -860,6 +860,7 @@
+    ns->settled_data = s->settled_data;
+    ns->settled_by = s->settled_by;
+    ns->settled_alone = s->settled_alone;
++   ns->ends_as_written = s->ends_as_written;
+ 
+    clone_var_list(&state, &ns->variables, &s->variables);
+ 
+--- a/src/compiler/nir/nir_schedule.c
++++ b/src/compiler/nir/nir_schedule.c
+@@ -442,6 +442,11 @@
+    if (instr->type != nir_instr_type_jump)
+       add_read_dep(state, state->jump, n);
+ 
++   /* BroadcomV3D71 */
++   if (state->scoreboard->options->discards_end && state->dir == F &&
++       n != state->discard)
++      add_read_dep(state, state->discard, n);
++
+    switch (instr->type) {
+    case nir_instr_type_undef:
+    case nir_instr_type_load_const:
+--- a/src/compiler/nir/nir_schedule.h
++++ b/src/compiler/nir/nir_schedule.h
+@@ -81,6 +81,9 @@
+    /* Data to pass to the instruction delay callback */
+    void *instr_delay_cb_data;
+ 
++   /* BroadcomV3D71: what is behind a discard stays there, as the program may be over with it */
++   bool discards_end;
++
+ } nir_schedule_options;
+ 
+ bool nir_schedule(nir_shader *shader, const nir_schedule_options *options);
+
+72. What a value costs that is put aside goes by where it is fetched. Mesa counts a store or a fetch in a loop as one ("XXX: Scale the cost up when inside of a loop"). A fragment function with twenty loops
+in loops then fetched four values in each round of the innermost ones, which was half of all that it looked up, while others that no loop needs kept their registers.
+   - v3d_choose_spill_node(): a block that runs often makes its values dearer, by qblock.weight (which likely_clocks() has too), to the power of 3/4: how often a loop goes round is mostly a guess.
+     Programs without a loop, and those that have nothing put aside in memory, stay the same to the byte.
+   - Of a large program (more than 4,096 temps) the first strategy is no longer taken unseen, if it has loops: the one that leaves lookups and loops as they are written is made up to the allocation, too, and
+     the one is finished that holds less beyond the registers (what_is_over()). That takes a tenth more time; to finish both would take twice as much.
+   Few functions come out otherwise. Some that draw text have 3 to 7 in a hundred fewer instructions, and two others as many as before; the rest are kernels.
+
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -4978,6 +4978,7 @@
+         /*8*/ { "save registers",                 2, 1, true,  true,  false, true,  false, false, -1 },
+ };
+ #define LADDER (ARRAY_SIZE(strategies) - 1)
++#define AS_WRITTEN 5
+ 
+ /* BroadcomV3D71 */
+ static struct settling
+@@ -5173,6 +5174,34 @@
+         return c->num_temps > 4096;
+ }
+ 
++/* BroadcomV3D71: how many values more than there are registers a program holds, over
++ * all of its instructions, each as often as it is likely to run. What has to be put
++ * aside goes by that, and it is known before anything is.
++ */
++static float
++what_is_over(struct v3d_compile *c, int registers)
++{
++        int32_t count = 0, live = 0, ip = 0;
++        vir_for_each_inst_inorder(inst, c)
++                count++;
++        int32_t *change = rzalloc_array(NULL, int32_t, count + 1);
++        for (uint32_t t = 0; t < c->num_temps; t++) {
++                if (c->temp_start[t] >= 0 && c->temp_end[t] > c->temp_start[t]) {
++                        change[c->temp_start[t]]++;
++                        change[MIN2(c->temp_end[t], count)]--;
++                }
++        }
++        double over = 0;
++        vir_for_each_block(block, c) {
++                vir_for_each_inst(inst, block) {
++                        live += change[ip++];
++                        over += block->weight * MAX2(live - registers, 0);
++                }
++        }
++        ralloc_free(change);
++        return over;
++}
++
+ static struct v3d_compile *
+ compile_2t_strategies(const struct v3d_compiler *compiler,
+                       struct v3d_key *key,
+@@ -5196,7 +5225,27 @@
+                                debug_output_data, program_id, variant_id,
+                                first);
+ 
+-        if (p0->max_pressure <= V3D_PROBE_HEAVY_PRESSURE || good_enough(p0)) {
++        /* BroadcomV3D71: a large program spills nearly the same with each strategy, and
++         * each takes as long as the first: the first is taken. But one with loops may
++         * hold much less in them if its lookups and its loops stay as they are written:
++         * of these two one is finished, and no other is tried. What is over counts,
++         * and likewise what it takes beside that; and it has to be an eighth less, for
++         * otherwise the first one's lookups, which are put together, are worth more.
++         */
++        bool only_one = good_enough(p0);
++        if (only_one && p0->loops != 0) {
++                const float over = what_is_over(p0, 64);
++                struct v3d_compile *other = over == 0 ? NULL :
++                        probe_strategy(compiler, key, s, debug_output,
++                                       debug_output_data, program_id, variant_id,
++                                       AS_WRITTEN);
++                if (other && what_is_over(other, 64) * likely_clocks(other) < over * likely_clocks(p0) * 7 / 8)
++                        SWAP(p0, other);
++                if (other)
++                        vir_compile_destroy(other);
++        }
++
++        if (p0->max_pressure <= V3D_PROBE_HEAVY_PRESSURE || only_one) {
+                 /* Light register pressure: compile all 2-thread strategies
+                  * assuming full RA loop is relatively cheap, choose the one
+                  * with the least spills.
+@@ -5246,10 +5295,7 @@
+                                 best_spill_fill_count = c->spills + c->fills;
+                                 chosen = c;
+                         }
+-                        /* BroadcomV3D71: a large program spills nearly the same
+-                         * with each strategy, and each takes as long as the
+-                         * first: the first is taken.
+-                         */
++                        /* BroadcomV3D71: as above */
+                         if (good_enough(c))
+                                 break;
+ 
+--- a/src/broadcom/compiler/vir_register_allocate.c
++++ b/src/broadcom/compiler/vir_register_allocate.c
+@@ -21,6 +21,7 @@
+  * IN THE SOFTWARE.
+  */
+ 
++#include <math.h>
+ #include "util/ralloc.h"
+ #include "util/register_allocate.h"
+ #include "common/v3d_device_info.h"
+@@ -336,7 +337,6 @@
+         struct qinst *start_of_tmu_sequence = NULL;
+ 
+         const float tmu_scale = 10;
+-        float block_scale = 1.0;
+         float spill_costs[c->num_temps];
+         bool in_tmu_operation = false;
+         bool rtop_hazard = false;
+@@ -345,8 +345,13 @@
+         for (unsigned i = 0; i < c->num_temps; i++)
+                 spill_costs[i] = 0.0;
+ 
+-        /* XXX: Scale the cost up when inside of a loop. */
+         vir_for_each_block(block, c) {
++                /* BroadcomV3D71: a store or a fill in a loop costs more. How often the
++                 * loop goes round is mostly a guess (17 times), so not by all of that:
++                 * 8.6 for each loop around it. Without memory for them there are only
++                 * uniforms and the like to be loaded again, and that stays as it is.
++                 */
++                const float block_scale = c->max_tmu_spills == 0 ? 1.0f : powf(block->weight, 0.75f);
+                 vir_for_each_inst(inst, block) {
+                         if (is_end_of_tmu_sequence(c->devinfo, inst, block))
+                                 start_of_tmu_sequence = NULL;
+
+73. Lookups in buffers share a wait. An answer takes as long as some twenty instructions, and a thread waits for it where it is first used. Where a program's order is its function's, as with the strategies that
+keep it for want of registers, four corners of an element, read one after the other, are four waits.
+   - v3d_nir_pair_lookups(): a lookup goes in front of the place where the first answer is used, with what its address needs, if all of that is there or can be, nothing that writes stands between, and the unit has
+     room for what both bring. For fragment programs with two threads whose strategy leaves the order alone: with four there is hardly room for two answers, and kernels have an order of their own that asks for
+     several at once (v3d_nir_save_registers()).
+   Very few functions come out otherwise, all of them such that draw text.
+
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -4618,7 +4618,123 @@
+         return own;
+ }
+ 
++/* BroadcomV3D71: a lookup's answer takes as long as some twenty instructions, and a
++ * thread waits for it where it is first used. Where the order of a program is that of
++ * its function, as with the strategies that keep it for want of registers, each lookup
++ * waits by itself: four corners of an element, one after the other, are four waits. Here
++ * a lookup goes in front of that place, if all that its address needs is there or can
++ * be, and the unit has room for what both bring: then they share one wait. Its answer is
++ * held a little longer for that, and its address less long.
++ */
++struct asked {
++        nir_def *defs[8];
++        unsigned count, words;
++        nir_instr *used;       /* who takes the first answer */
++        nir_instr *chain[MOST_OF_PLACE];
++        unsigned length;
++};
++
++static bool
++is_plain_lookup(nir_instr *instr)
++{
++        if (instr->type != nir_instr_type_intrinsic)
++                return false;
++        nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++        switch (intr->intrinsic) {
++        case nir_intrinsic_load_ubo:
++                return nir_src_is_divergent(&intr->src[1]);
++        case nir_intrinsic_load_ssbo:
++        case nir_intrinsic_load_global:
++        case nir_intrinsic_load_global_constant:
++                return !(nir_intrinsic_access(intr) & ACCESS_VOLATILE);
++        default:
++                return false;
++        }
++}
++
++static bool
++is_asked(const struct asked *a, const nir_def *def)
++{
++        for (unsigned i = 0; i < a->count; i++) {
++                if (a->defs[i] == def)
++                        return true;
++        }
++        return false;
++}
++
++static bool
++is_not_asked(nir_src *src, void *state)
++{
++        return !is_asked(state, src->ssa);
++}
++
++/* Whether a source is there in front of a->used, or what has to go there for it */
++static bool
++is_there(nir_src *src, void *state)
++{
++        struct asked *a = state;
++        nir_instr *instr = nir_def_instr(src->ssa);
++        if (is_asked(a, src->ssa))
++                return false;
++        if (instr->block != a->used->block || instr->index < a->used->index)
++                return true;
++        for (unsigned i = 0; i < a->length; i++) {
++                if (a->chain[i] == instr)
++                        return true;
++        }
++        if ((instr->type != nir_instr_type_alu && instr->type != nir_instr_type_load_const) ||
++            !nir_foreach_src(instr, is_there, a) || a->length == MOST_OF_PLACE)
++                return false;
++        a->chain[a->length++] = instr;
++        return true;
++}
++
+ static void
++move_in_front(nir_instr *instr, nir_instr *of)
++{
++        nir_instr_move(nir_before_instr(of), instr);
++        instr->index = of->index - 1;
++}
++
++static bool
++v3d_nir_pair_lookups(nir_shader *s, unsigned most)
++{
++        nir_function_impl *impl = nir_shader_get_entrypoint(s);
++        bool progress = false;
++        nir_index_instrs(impl);
++        nir_foreach_block(block, impl) {
++                struct asked a = { .count = 0 };
++                nir_foreach_instr_safe(instr, block) {
++                        if (is_plain_lookup(instr)) {
++                                nir_def *def = nir_instr_def(instr);
++                                const unsigned words = def->num_components;
++                                a.length = 0;
++                                const bool room = a.count != 0 && a.count < ARRAY_SIZE(a.defs) && a.words + words <= most;
++                                if (room && a.used != NULL && nir_foreach_src(instr, is_there, &a)) {
++                                        for (unsigned i = 0; i < a.length; i++)
++                                                move_in_front(a.chain[i], a.used);
++                                        move_in_front(instr, a.used);
++                                        progress = true;
++                                } else if (!room || a.used != NULL || !nir_foreach_src(instr, is_not_asked, &a)) {
++                                        a = (struct asked){ .count = 0 };
++                                }
++                                a.defs[a.count++] = def;
++                                a.words += words;
++                        } else if (instr->type == nir_instr_type_intrinsic && !nir_intrinsic_can_reorder(nir_instr_as_intrinsic(instr)) &&
++                                   nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_load_reg &&
++                                   nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_store_reg) {
++                                a = (struct asked){ .count = 0 };
++                        } else if (instr->type == nir_instr_type_tex || instr->type == nir_instr_type_jump) {
++                                a = (struct asked){ .count = 0 };
++                        } else if (a.count != 0 && a.used == NULL && !nir_foreach_src(instr, is_not_asked, &a)) {
++                                a.used = instr;
++                        }
++                }
++        }
++        return nir_progress(progress, impl, nir_metadata_control_flow);
++}
++
++static void
+ v3d_attempt_compile(struct v3d_compile *c)
+ {
+         const bool as_other = c->s->settled_by != 0;
+@@ -4888,6 +5004,13 @@
+         NIR_PASS(_, c->s, nir_opt_move, nir_move_load_uniform |
+                                         nir_move_const_undef |
+                                         buffer_opts);
++
++        /* (with four threads there is hardly room for two answers, and the kernels' own
++         * order, v3d_nir_save_registers(), asks for several by itself)
++         */
++        if (c->s->info.stage == MESA_SHADER_FRAGMENT && c->threads == 2 &&
++            c->disable_general_tmu_sched && !c->disable_tmu_pipelining)
++                NIR_PASS(_, c->s, v3d_nir_pair_lookups, 16 / c->threads);
+ 
+         if (c->s->info.stage == MESA_SHADER_COMPUTE)
+                 NIR_PASS(_, c->s, v3d_nir_count_last);
+
+74. A function may read one channel of what the tile holds, and the blending that the program does for it reads all four, of which it takes that one alone. Only in builds with checks this ended the compiler: the
+check is now for channels that somebody takes.
+
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -3419,7 +3419,11 @@
+         }
+ 
+         for (int i = 0; i < load_components; i++) {
+-                assert(color_reads_for_sample[component + i].file != QFILE_NULL);
++                /* BroadcomV3D71: a function's own read of one channel, and after it the
++                 * blending's of four, of which it takes that one alone
++                 */
++                assert(color_reads_for_sample[component + i].file != QFILE_NULL ||
++                       !(nir_def_components_read(&instr->def) >> i & 1));
+                 ntq_store_def(c, &instr->def, i,
+                               vir_MOV(c, color_reads_for_sample[component + i]));
+         }
+
+75. Of a program that known numbers are put into late (item 69) a sum that is compared with 0 stays a sum. a + b < 0 became a < -b where b, or the 0, was a known number: the other program, which does not know that,
+compares the sum. Both say the same as long as a comparison takes -0 for 0 and a subnormal number for what it is, and nobody has asked a V3D for that. Found by a V3D in software that does both otherwise: one
+of 4,500 sets of numbers. The rules hold as before for all other programs.
+
+--- a/src/compiler/nir/nir_opt_algebraic.py
++++ b/src/compiler/nir/nir_opt_algebraic.py
+@@ -171,6 +171,12 @@
+    (('fcanonicalize', 'a(is_integral)'), a),
+ ]
+ 
++# BroadcomV3D71: a sum that is compared with 0 stays one where known numbers have
++# been put in late (nir_shader.when_settled): the other program, which does not know
++# that one of them is 0, compares the sum. The two agree as long as a comparison takes
++# -0 for 0 and a subnormal number for what it is, and nobody has asked a V3D for that.
++not_settled = '!(shader->when_settled && shader->only_alike == 2)'
++
+ optimizations = [
+    # These will be recreated by late_algebraic if supported.
+    # Lowering here means we don't have to duplicate all other optimization patterns.
+@@ -972,7 +978,7 @@
+    # fmax.  If b is > 1.0, the bcsel will be replaced with a b2f.
+    (('fmin', ('b2f', 'a@1'), '#b'), ('bcsel', a, ('fmin', b, 1.0), ('fmin', b, 0.0))),
+ 
+-   (('flt', ('fadd(is_used_once)', a, ('fneg', b)), 0.0), ('flt', a, b)),
++   (('flt', ('fadd(is_used_once)', a, ('fneg', b)), 0.0), ('flt', a, b), not_settled),
+ 
+    (('bcsel(is_only_used_as_float_nsz)', ('flt', b, 'a(is_a_number)'), b, a), ('fmin(preserve_nan_inf)', a, b)),
+    (('bcsel(is_only_used_as_float_nsz)', ('flt', 'a(is_a_number)', b), b, a), ('fmax(preserve_nan_inf)', a, b)),
+@@ -3681,28 +3687,28 @@
+    #      a ==u -b     true             true        true     true
+    #  (a+b) !=o 0      false            false       false    false
+    #      a !=o -b     false            false       false    false
+-   (('flt', ('fadd(is_used_once)', a, b),  0.0), ('flt',          a, ('fneg', b))),
+-   (('flt', 0.0, ('fadd(is_used_once)', a, b) ), ('flt', ('fneg', a),         b)),
+-   (('fltu', ('fadd(is_used_once,ninf)', a, b),  0.0), ('fltu',          a, ('fneg', b))),
+-   (('fltu', 0.0, ('fadd(is_used_once,ninf)', a, b) ), ('fltu', ('fneg', a),         b)),
+-   (('fge', ('fadd(is_used_once,ninf)', a, b),  0.0), ('fge',          a, ('fneg', b))),
+-   (('fge', 0.0, ('fadd(is_used_once,ninf)', a, b) ), ('fge', ('fneg', a),         b)),
+-   (('fgeu', ('fadd(is_used_once)', a, b),  0.0), ('fgeu',          a, ('fneg', b))),
+-   (('fgeu', 0.0, ('fadd(is_used_once)', a, b) ), ('fgeu', ('fneg', a),         b)),
+-   (('feq', ('fadd(is_used_once,ninf)', a, b), 0.0), ('feq', a, ('fneg', b))),
+-   (('fequ', ('fadd(is_used_once)', a, b), 0.0), ('fequ', a, ('fneg', b))),
+-   (('fneo', ('fadd(is_used_once)', a, b), 0.0), ('fneo', a, ('fneg', b))),
+-   (('fneu', ('fadd(is_used_once,ninf)', a, b), 0.0), ('fneu', a, ('fneg', b))),
++   (('flt', ('fadd(is_used_once)', a, b),  0.0), ('flt',          a, ('fneg', b)), not_settled),
++   (('flt', 0.0, ('fadd(is_used_once)', a, b) ), ('flt', ('fneg', a),         b), not_settled),
++   (('fltu', ('fadd(is_used_once,ninf)', a, b),  0.0), ('fltu',          a, ('fneg', b)), not_settled),
++   (('fltu', 0.0, ('fadd(is_used_once,ninf)', a, b) ), ('fltu', ('fneg', a),         b), not_settled),
++   (('fge', ('fadd(is_used_once,ninf)', a, b),  0.0), ('fge',          a, ('fneg', b)), not_settled),
++   (('fge', 0.0, ('fadd(is_used_once,ninf)', a, b) ), ('fge', ('fneg', a),         b), not_settled),
++   (('fgeu', ('fadd(is_used_once)', a, b),  0.0), ('fgeu',          a, ('fneg', b)), not_settled),
++   (('fgeu', 0.0, ('fadd(is_used_once)', a, b) ), ('fgeu', ('fneg', a),         b), not_settled),
++   (('feq', ('fadd(is_used_once,ninf)', a, b), 0.0), ('feq', a, ('fneg', b)), not_settled),
++   (('fequ', ('fadd(is_used_once)', a, b), 0.0), ('fequ', a, ('fneg', b)), not_settled),
++   (('fneo', ('fadd(is_used_once)', a, b), 0.0), ('fneo', a, ('fneg', b)), not_settled),
++   (('fneu', ('fadd(is_used_once,ninf)', a, b), 0.0), ('fneu', a, ('fneg', b)), not_settled),
+ 
+    # If either source must be finite, then the original (a+b) cannot produce
+    # NaN due to Inf-Inf.  The patterns and the replacements produce the same
+    # result if b is NaN. Therefore, the replacements are exact.
+-   (('fge', ('fadd(is_used_once)', 'a(is_finite)', b),  0.0), ('fge',          a, ('fneg', b))),
+-   (('fge', 0.0, ('fadd(is_used_once)', 'a(is_finite)', b) ), ('fge', ('fneg', a),         b)),
+-   (('fltu', ('fadd(is_used_once)', 'a(is_finite)', b),  0.0), ('fltu',          a, ('fneg', b))),
+-   (('fltu', 0.0, ('fadd(is_used_once)', 'a(is_finite)', b) ), ('fltu', ('fneg', a),         b)),
+-   (('feq',  ('fadd(is_used_once)', 'a(is_finite)', b), 0.0), ('feq',  a, ('fneg', b))),
+-   (('fneu', ('fadd(is_used_once)', 'a(is_finite)', b), 0.0), ('fneu', a, ('fneg', b))),
++   (('fge', ('fadd(is_used_once)', 'a(is_finite)', b),  0.0), ('fge',          a, ('fneg', b)), not_settled),
++   (('fge', 0.0, ('fadd(is_used_once)', 'a(is_finite)', b) ), ('fge', ('fneg', a),         b), not_settled),
++   (('fltu', ('fadd(is_used_once)', 'a(is_finite)', b),  0.0), ('fltu',          a, ('fneg', b)), not_settled),
++   (('fltu', 0.0, ('fadd(is_used_once)', 'a(is_finite)', b) ), ('fltu', ('fneg', a),         b), not_settled),
++   (('feq',  ('fadd(is_used_once)', 'a(is_finite)', b), 0.0), ('feq',  a, ('fneg', b)), not_settled),
++   (('fneu', ('fadd(is_used_once)', 'a(is_finite)', b), 0.0), ('fneu', a, ('fneg', b)), not_settled),
+ 
+    # This is how SpvOpFOrdNotEqual might be implemented.  Replace it with
+    # SpvOpLessOrGreater.

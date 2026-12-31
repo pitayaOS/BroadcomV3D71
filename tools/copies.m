@@ -10,17 +10,22 @@
 //
 //  copies random <seed> <first group> <how many> [<steps, 40>]    each group in textures of its own; of one that goes wrong the steps are left out that it does not need, and the others said
 //  COPIESONLY="heap surface": these kinds of memory alone. COPIESSAYS=1: each step, of all groups. COPIESTHREADS=4: so many groups at a time. COPIESBESIDE=1: another
-//  thread looks at the same textures all the time. COPIESLARGE=1: large ones alone. COPIESFAILS=1: now and then a job of the GPU fails, before it has drawn anything or after it, or for want of memory
+//  thread looks at the same textures all the time. COPIESWAITS=1: now and then several passes go on with one picture, and others sample it between them. COPIESLARGE=1: large ones alone. COPIESFAILS=1: now and then a job of the GPU fails, before it has drawn anything or after it, or for want of memory
+//
+//  The driver has a number for what a texture holds (-contentsNumber): the same one again means the same pixels. It is asked when all is done, when something is encoded that has not run, between two jobs of a command
+//  buffer, in the name of a pass when its turn has come, and by the other thread before and after it reads. Whenever a number comes again, what is written down has to be what it was.
 //
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <dlfcn.h>
 #import <simd/simd.h>
+#import <objc/runtime.h>
 #import <stdatomic.h>
 
 @interface NSObject (Driver)
 - (void)dropCopiesUnusedFor:(uint64_t)nanoseconds; // the driver's device
+@property (readonly, nonatomic) uint64_t contentsNumber; // its textures
 @end
 
 /// What the driver asks of a handle for another program's texture
@@ -78,6 +83,8 @@ struct Plane {
     id<MTLBuffer> buffer; // whose words are the first plane's
     NSString *name;
     BOOL ends; // all channels are 0 or 1, which are the same with sRGB's curve and without it: some of its textures have the one, some the other
+    NSUInteger count; // of all words
+    BOOL written; // since it was made
 }
 @end
 @implementation Place
@@ -99,6 +106,109 @@ static struct Plane planeOf(Place *p, Seen *h, NSUInteger slice, NSUInteger leve
     one.width = MAX(h->texture.width >> level, (NSUInteger)1);
     one.height = MAX(h->texture.height >> level, (NSUInteger)1);
     return one;
+}
+
+#pragma mark Numbers for what a texture holds
+
+/// Asks for a texture's number when its turn comes: as an event between two jobs, or in the name of the pass that draws into `into`
+@interface Asker : NSObject {
+@public
+    id<MTLTexture> texture;
+    uint64_t number;
+    NSData *held; // what is written down for that moment
+}
+- (void)setSignaledValue:(uint64_t)value;
+@end
+@implementation Asker
+- (void)setSignaledValue:(uint64_t)value
+{
+    number = [(NSObject *)texture contentsNumber];
+}
+@end
+
+static struct {
+    _Atomic uint64_t asked, none, again, turns, out;
+} gAsked;
+static NSMapTable<id, Asker *> *gInto;                    // who asks when the pass into this picture has its turn
+static NSMutableDictionary<NSNumber *, NSString *> *gWhose; // whose picture a number was given for
+static NSCountedSet<NSString *> *gKinds;                  // of whose textures numbers were asked, and what came
+static NSError *(*gDrawPass)(id, SEL);
+static ptrdiff_t gIsReady;
+
+/// In the place of the driver's own -drawPass, which it calls when a job's turn has come (one that is made of several was asked when each of them had its own)
+static NSError *drawPass(id job, SEL name)
+{
+    Asker *asker = nil;
+    if (!*((const BOOL *)(__bridge const void *)job + gIsReady)) {
+        @synchronized (gInto) {
+            for (id texture in [job valueForKey:@"written"]) {
+                asker = asker ?: [gInto objectForKey:texture];
+            }
+        }
+    }
+    if (asker != nil && asker->number == 0) {
+        [asker setSignaledValue:1];
+        atomic_fetch_add(&gAsked.turns, asker->number != 0);
+    }
+    return gDrawPass(job, name);
+}
+
+static void listensToJobs(void)
+{
+    gInto = [NSMapTable weakToStrongObjectsMapTable];
+    gWhose = [NSMutableDictionary dictionary];
+    gKinds = [NSCountedSet set];
+    Class const jobs = NSClassFromString(@"BroadcomV3D71Job");
+    Method const method = class_getInstanceMethod(jobs, NSSelectorFromString(@"drawPass"));
+    const Ivar ready = class_getInstanceVariable(jobs, "_isReady");
+    if (method == NULL || ready == NULL) {
+        printf("copies: FAILED: the driver has no -drawPass any more, or no _isReady\n");
+        exit(2);
+    }
+    gIsReady = ivar_getOffset(ready);
+    gDrawPass = (NSError * (*)(id, SEL))method_setImplementation(method, (IMP)drawPass);
+}
+
+/// The words of a texture that are written down now, and behind them which of them anybody knows
+static NSData *heldBy(Place *p, Seen *h)
+{
+    NSUInteger count = 0, at = 0;
+    for (NSUInteger s = 0; s < h->slices; s++) {
+        for (NSUInteger l = 0; l < h->levels; l++) {
+            const struct Plane plane = planeOf(p, h, s, l);
+            count += plane.width * plane.height;
+        }
+    }
+    NSMutableData *all = [NSMutableData dataWithLength:count * 5];
+    uint32_t *const words = all.mutableBytes;
+    uint8_t *const known = (uint8_t *)(words + count);
+    for (NSUInteger s = 0; s < h->slices; s++) {
+        for (NSUInteger l = 0; l < h->levels; l++) {
+            const struct Plane plane = planeOf(p, h, s, l);
+            for (NSUInteger y = 0; y < plane.height; y++, at += plane.width) {
+                memcpy(words + at, plane.words + y * plane.stride, plane.width * 4);
+                memcpy(known + at, plane.known + y * plane.stride, plane.width);
+            }
+        }
+    }
+    return all;
+}
+
+/// The first pixel that both know and that is another one, or NSNotFound
+static NSUInteger differs(NSData *a, NSData *b)
+{
+    const NSUInteger count = a.length / 5;
+    const uint32_t *const one = a.bytes, *const other = b.bytes;
+    const uint8_t *const known = (const uint8_t *)(one + count), *const too = (const uint8_t *)(other + count);
+    if (a.length != b.length) {
+        return 0;
+    }
+    for (NSUInteger i = 0; i < count; i++) {
+        if (one[i] != other[i] && known[i] && too[i]) {
+            return i;
+        }
+    }
+    return NSNotFound;
 }
 
 struct Box { NSUInteger x, y, w, h; };
@@ -174,6 +284,8 @@ static NSString *const kFunctions = @
 "struct Quad { float4 to, from; float z; };\n" // left, top, right, bottom, of the frame and of the picture, from 0 to 1
 "vertex V corner(uint k [[vertex_id]], constant Quad &q [[buffer(0)]]) { float2 c = float2(k == 1 || k == 2 || k == 4, k == 2 || k == 4 || k == 5); V v; float2 p = mix(q.to.xy, q.to.zw, c);"
 " v.at = float4(p.x * 2 - 1, 1 - p.y * 2, q.z, 1); v.uv = mix(q.from.xy, q.from.zw, c); return v; }\n"
+"struct Corner { float2 at, from; };\n" // the same as a list, as Core Animation draws: of these the driver knows where a pass looks before it runs
+"vertex V corners(uint k [[vertex_id]], constant Corner *all [[buffer(0)]]) { V v; v.at = float4(all[k].at, 0, 1); v.uv = all[k].from; return v; }\n"
 "fragment float4 paint(constant float4 &c [[buffer(0)]]) { return c; }\n"
 "struct Two { float4 a [[color(0)]]; float4 b [[color(1)]]; };\n"
 "fragment Two paint2(constant float4 *c [[buffer(0)]]) { return {c[0], c[1]}; }\n"
@@ -212,17 +324,20 @@ static NSString *const kFunctions = @
 " if (all(p < f.rect.zw)) { t.write(pattern(f, p.x, p.y, 0), p); } return c; }\n";
 
 struct Quad { simd_float4 to, from; float z; };
+struct Corner { simd_float2 at, from; };
 struct Where { uint32_t slice, level; float deep; };
 struct Fill { simd_uint4 rect; uint32_t colour, slice, level, ends; };
 
+/// `function`: the fragment function; with a + before it the corners come as a list
 static id<MTLRenderPipelineState> drawing(NSString *function, MTLPixelFormat first, MTLPixelFormat second, MTLPixelFormat depth, MTLPixelFormat stencil, NSUInteger samples)
 {
     @synchronized (gMade) {
     NSString *key = [NSString stringWithFormat:@"%@ %lu %lu %lu %lu %lu", function, (unsigned long)first, (unsigned long)second, (unsigned long)depth, (unsigned long)stencil, (unsigned long)samples];
     if (gMade[key] == nil) {
         MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-        d.vertexFunction = [gLibrary newFunctionWithName:@"corner"];
-        d.fragmentFunction = function == nil ? nil : [gLibrary newFunctionWithName:function];
+        const BOOL listed = [function hasPrefix:@"+"];
+        d.vertexFunction = [gLibrary newFunctionWithName:listed ? @"corners" : @"corner"];
+        d.fragmentFunction = function == nil ? nil : [gLibrary newFunctionWithName:listed ? [function substringFromIndex:1] : function];
         d.colorAttachments[0].pixelFormat = first;
         d.colorAttachments[1].pixelFormat = second;
         d.depthAttachmentPixelFormat = depth;
@@ -274,6 +389,10 @@ static id<MTLComputePipelineState> kernel(NSString *function)
     Place *near; // what the step before this one was about, or this one
     BOOL chosen;
     Seen *last;                                    // what a kernel or the processor wrote just now
+    Seen *meanwhile;                               // the picture that passes go on with around the one that is encoded now, and its place
+    Place *goneOnWith;
+    NSMutableDictionary<NSString *, NSData *> *numbers; // what a texture held when it had this number
+    NSMutableString *elsewhere;                    // what was wrong on the other thread
 }
 @end
 
@@ -316,6 +435,7 @@ static uint32_t bitsOf(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
     p->name = name;
     p->words = calloc(count, 4);
     p->known = calloc(count, 1);
+    p->count = count;
     p->handles = [NSMutableArray array];
     [places addObject:p];
     return p;
@@ -370,6 +490,14 @@ static uint32_t bitsOf(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
                 [self writes:plane rect:(struct Box){0, 0, plane.width, plane.height} by:^(NSUInteger x, NSUInteger y) { return in4(format, 0); }];
             }
         }
+    }
+    p->written = NO;
+}
+
+- (void)isWritten:(struct Plane)plane
+{
+    for (Place *p in places) {
+        p->written |= plane.words >= p->words && plane.words < p->words + p->count;
     }
 }
 
@@ -575,6 +703,96 @@ static MTLTextureDescriptor *descriptor(MTLPixelFormat format, NSUInteger w, NSU
     }
 }
 
+/// A texture had this number when it held that
+- (void)number:(uint64_t)number of:(Seen *)h in:(Place *)p is:(NSData *)held when:(NSString *)when
+{
+    NSString *const key = [NSString stringWithFormat:@"%p %llu", h, number];
+    NSData *const before = number != 0 ? numbers[key] : nil;
+    atomic_fetch_add(&gAsked.asked, 1);
+    @synchronized (gKinds) {
+        [gKinds addObject:[NSString stringWithFormat:@"%@ %@: %@", h->name, when, number == 0 ? @"not known" : before != nil ? @"as before" : @"new"]];
+    }
+    if (number == 0 || held == nil) {
+        atomic_fetch_add(&gAsked.none, 1);
+        return;
+    }
+    const NSUInteger at = before != nil ? differs(before, held) : NSNotFound;
+    if (at != NSNotFound) {
+        [wrong appendFormat:@"%@ %@: number %llu again, but pixel %lu is 0x%08x and was 0x%08x; ", h->name, when, number, (unsigned long)at, ((const uint32_t *)held.bytes)[at], ((const uint32_t *)before.bytes)[at]];
+    }
+    atomic_fetch_add(&gAsked.again, before != nil);
+    numbers[key] = before ?: held;
+    NSString *const whose = [NSString stringWithFormat:@"%p", p];
+    @synchronized (gWhose) {
+        NSString *const first = gWhose[@(number)];
+        if (first != nil && ![first isEqual:whose]) {
+            [wrong appendFormat:@"%@ %@: number %llu is another texture's; ", h->name, when, number];
+        }
+        gWhose[@(number)] = whose;
+    }
+}
+
+/// Of every texture, with nothing that runs
+- (void)numbersOfAll:(NSString *)when
+{
+    // Of these it is always known, once somebody has written there. (Not of a buffer's, of one with a stencil or of a format that has a part of its own; and of a heap's not while another one owes it rows)
+    static NSSet<NSString *> *always;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ always = [NSSet setWithObjects:@"own", @"private", @"curved", @"filled", @"array", @"levels", @"deep", @"depth", @"shared", @"surface", nil]; });
+    NSMutableSet<NSString *> *const now = [NSMutableSet set];
+    for (Place *p in places) {
+        for (Seen *h in p->handles) {
+            NSObject *const texture = (NSObject *)h->texture;
+            const uint64_t number = [texture contentsNumber];
+            [self number:number of:h in:p is:number != 0 ? heldBy(p, h) : nil when:when];
+            if (h->texture.parentTexture != nil && h->texture.buffer == nil && [(NSObject *)h->texture.parentTexture contentsNumber] != number) {
+                [wrong appendFormat:@"%@ %@: a view has another number than its parent; ", h->name, when];
+            }
+            if ([texture contentsNumber] != number) {
+                [wrong appendFormat:@"%@ %@: asked twice, two numbers; ", h->name, when];
+            }
+            // (Of a surface's not while another group's pass draws into any surface, nor where the ends of its writes are not seen)
+            const BOOL maybe = h->texture.iosurface != NULL && (getenv("V3DSEEDONLY") != NULL || getenv("COPIESTHREADS") != NULL);
+            if (number == 0 && p->written && [always containsObject:p->name] && h->texture.buffer == nil && !maybe) {
+                [wrong appendFormat:@"%@ %@: nobody writes there, and what it holds is not known; ", h->name, when];
+            }
+            [now addObject:[NSString stringWithFormat:@"%p %llu", h, number]];
+        }
+    }
+    for (NSString *key in numbers.allKeys) { // (no number ever comes back)
+        if (![now containsObject:key]) {
+            numbers[key] = nil;
+        }
+    }
+}
+
+/// Between the jobs that are encoded now and those that come next
+- (void)numberInBetween
+{
+    if (open == nil || drops) {
+        return;
+    }
+    Place *const p = places[oneOf((uint32_t)places.count)];
+    Seen *const h = p->handles[oneOf((uint32_t)p->handles.count)];
+    Asker *const asker = [Asker new];
+    asker->texture = h->texture;
+    [open encodeSignalEvent:(id)asker value:1];
+    [self says:@"  and the number of %@ is asked between two jobs", h->name];
+    [self asks:asker of:h in:p when:@"between two jobs"];
+}
+
+- (void)asks:(Asker *)asker of:(Seen *)h in:(Place *)p when:(NSString *)when
+{
+    World *const world = self; // (which has these blocks until all is done, and no longer)
+    [self later:^{ asker->held = heldBy(p, h); }];
+    if (!drops) {
+        [looks addObject:^BOOL {
+            [world number:asker->number of:h in:p is:asker->held when:when];
+            return YES;
+        }];
+    }
+}
+
 - (id<MTLCommandBuffer>)now
 {
     if (open == nil) {
@@ -610,6 +828,9 @@ static MTLTextureDescriptor *descriptor(MTLPixelFormat format, NSUInteger w, NSU
             [does exchangeObjectAtIndex:k withObjectAtIndex:does.count - 1];
             [self says:@"  of %lu command buffers that wait, the last is committed in the place of number %lu, and that one last", waiting.count, k];
         }
+        if (waiting.count != 0) {
+            [self numbersOfAll:@"with something encoded that has not run"];
+        }
         for (NSUInteger k = 0; k < waiting.count; k++) {
             for (void (^one)(void) in does[k]) {
                 one();
@@ -639,10 +860,17 @@ static MTLTextureDescriptor *descriptor(MTLPixelFormat format, NSUInteger w, NSU
             }
             drops = dropped;
         }
+        if (failed) {
+            [numbers removeAllObjects]; // (what is written down is that nobody knows, and some of it nobody has touched)
+            for (Place *p in places) {
+                p->written = NO;
+            }
+        }
         for (BOOL (^look)(void) in failed ? nil : looks) {
             look();
         }
         [looks removeAllObjects];
+        [self numbersOfAll:@"when all is done"];
     }
 }
 
@@ -650,6 +878,7 @@ static MTLTextureDescriptor *descriptor(MTLPixelFormat format, NSUInteger w, NSU
 - (void)writes:(struct Plane)plane rect:(struct Box)r by:(uint32_t (^)(NSUInteger x, NSUInteger y))word
 {
     [self later:^{
+        word != nil ? [self isWritten:plane] : (void)0; // (else it may only have been thrown away)
         for (NSUInteger y = r.y; y < r.y + r.h; y++) {
             for (NSUInteger x = r.x; x < r.x + r.w; x++) {
                 const NSUInteger at = y * plane.stride + x;
@@ -664,6 +893,7 @@ static MTLTextureDescriptor *descriptor(MTLPixelFormat format, NSUInteger w, NSU
 - (void)copies:(struct Plane)from rect:(struct Box)f into:(struct Plane)to at:(struct Box)r as:(uint32_t (^)(uint32_t))word
 {
     [self later:^{
+        [self isWritten:to];
         for (NSUInteger y = 0; y < r.h; y++) {
             for (NSUInteger x = 0; x < r.w; x++) {
                 const NSUInteger into = (r.y + y) * to.stride + r.x + x, at = (f.y + y) * from.stride + f.x + x;
@@ -808,7 +1038,8 @@ static MTLPixelFormat seenAs(Seen *h) { return h->sort == kDepths ? MTLPixelForm
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> e = [[self now] renderCommandEncoderWithDescriptor:pass];
     const BOOL held = [copying(h) isEqual:@"copy2"] && in(4);
-    [e setRenderPipelineState:drawing(held ? @"copyB" : copying(h), seenAs(h), 0, 0, 0, 1)];
+    NSString *const function = held ? @"copyB" : copying(h);
+    [e setRenderPipelineState:drawing(meanwhile != nil ? [@"+" stringByAppendingString:function] : function, seenAs(h), 0, 0, 0, 1)];
     if (held) {
         const struct Where where = {(uint32_t)slice, (uint32_t)level, 0.5f};
         [e setFragmentBytes:&where length:sizeof(where) atIndex:0];
@@ -817,14 +1048,77 @@ static MTLPixelFormat seenAs(Seen *h) { return h->sort == kDepths ? MTLPixelForm
     } else {
         [self samples:h slice:slice level:level by:e];
     }
-    [self draw:e rect:(struct Box){0, 0, r.w, r.h} of:frame from:r of:plane z:0];
+    if (meanwhile != nil) {
+        const simd_float4 from = part(r, plane.width, plane.height);
+        struct Corner list[6];
+        for (int k = 0; k < 6; k++) {
+            const float x = k == 1 || k == 2 || k == 4, y = k == 2 || k == 4 || k == 5;
+            list[k] = (struct Corner){{x * 2 - 1, 1 - y * 2}, {x != 0 ? from.z : from.x, y != 0 ? from.w : from.y}};
+        }
+        [e setVertexBytes:list length:sizeof(list) atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+    } else {
+        [self draw:e rect:(struct Box){0, 0, r.w, r.h} of:frame from:r of:plane z:0];
+    }
     [e endEncoding];
+    Asker *const asker = [Asker new];
+    Seen *const whose = meanwhile ?: h; // (of the picture that others go on with nobody knows it until they have drawn)
+    asker->texture = whose->texture;
+    @synchronized (gInto) {
+        [gInto setObject:asker forKey:to];
+    }
+    [self asks:asker of:whose in:meanwhile != nil ? goneOnWith : p when:meanwhile != nil ? @"when the turn of a pass came between those that go on with it" : @"when the turn of a pass came that samples it"];
     const MTLPixelFormat format = h->texture.pixelFormat;
     NSMutableData *bytes = [NSMutableData dataWithLength:r.w * r.h * 4];
     [self expects:plane rect:r by:[h->name stringByAppendingString:@" as a pass samples it"] as:^(uint32_t word) { return in4(format, word); } in:^{
         [to getBytes:bytes.mutableBytes bytesPerRow:r.w * 4 fromRegion:MTLRegionMake2D(0, 0, r.w, r.h) mipmapLevel:0];
         return (const uint32_t *)bytes.bytes;
     } stride:r.w];
+}
+
+/// Several passes go on with one picture, and between them others sample it or have nothing to do with it: so the first ones wait for the last
+- (void)goesOn
+{
+    Place *p = nil;
+    Seen *const h = [self some:^(Seen *t) { return (BOOL)(t->draws && t->sort == kColours && t->slices == 1 && t->levels == 1 && (t->texture.usage & MTLTextureUsageShaderRead) != 0); } of:&p];
+    if (h == nil) {
+        return;
+    }
+    const struct Plane plane = planeOf(p, h, 0, 0);
+    const MTLPixelFormat format = h->texture.pixelFormat;
+    for (uint32_t k = 2 + oneOf(3), first = k; k > 0; k--) {
+        const BOOL clears = k == first && in(3);
+        uint32_t colour = fit(p, someWord());
+        id<MTLRenderCommandEncoder> e = [self into:h slice:0 level:0 load:clears ? MTLLoadActionClear : MTLLoadActionLoad clear:colour];
+        [self says:@"a pass goes on with %@%s", h->name, clears ? ", cleared" : ""];
+        if (clears) {
+            [self writes:plane rect:(struct Box){0, 0, plane.width, plane.height} by:^(NSUInteger x, NSUInteger y) { return in4(format, colour); }];
+        }
+        for (uint32_t draws = 1 + oneOf(2); draws > 0; draws--) {
+            const struct Box r = someRect(plane.width, plane.height);
+            const uint32_t c = fit(p, someWord());
+            const simd_float4 paint = floats(c);
+            [e setRenderPipelineState:drawing(@"paint", format, 0, 0, 0, 1)];
+            [e setFragmentBytes:&paint length:sizeof(paint) atIndex:0];
+            [self draw:e rect:r of:plane from:r of:(struct Plane){0} z:0];
+            [self says:@"  paints %lu %lu %lu %lu", r.x, r.y, r.w, r.h];
+            [self writes:plane rect:r by:^(NSUInteger x, NSUInteger y) { return in4(format, c); }];
+        }
+        [e endEncoding];
+        for (uint32_t others = k > 1 ? 1 + oneOf(2) : 0; others > 0; others--) {
+            Place *q = nil;
+            Seen *const other = in(3) ? [self some:^(Seen *t) { return (BOOL)(t->sort == kColours && (t->texture.usage & MTLTextureUsageShaderRead) != 0); } of:&q] : h;
+            q = q ?: p;
+            const NSUInteger s = oneOf((uint32_t)other->slices), l = oneOf((uint32_t)other->levels);
+            const struct Plane its = planeOf(q, other, s, l);
+            const struct Box r = someRect(its.width, its.height);
+            meanwhile = h;
+            goneOnWith = p;
+            [self looksAt:other of:q slice:s level:l rect:r];
+            meanwhile = nil;
+            [self says:@"  meanwhile a pass samples %lu %lu %lu %lu of %@", r.x, r.y, r.w, r.h, other->name];
+        }
+    }
 }
 
 /// Everything that somebody writes: each step has chances of its own, so that others may be left out
@@ -843,6 +1137,10 @@ static MTLPixelFormat seenAs(Seen *h) { return h->sort == kDepths ? MTLPixelForm
         [self says:@"%@ is a new texture at once", last->name];
     }
     last = nil;
+    if (getenv("COPIESWAITS") != NULL && in(8)) {
+        [self goesOn];
+        return;
+    }
     const uint32_t what = oneOf(100);
     uint32_t colour = someWord();
     if (what < 24) { // a pass, of rectangles or whole
@@ -1265,6 +1563,11 @@ static MTLPixelFormat seenAs(Seen *h) { return h->sort == kDepths ? MTLPixelForm
         if (direct) {
             if (p->surface != NULL) {
                 IOSurfaceLock(p->surface, 0, NULL);
+                for (Seen *one in p->handles) {
+                    if ([(NSObject *)one->texture contentsNumber] != 0) {
+                        [wrong appendFormat:@"%@: a surface that is open for writing has a number; ", one->name];
+                    }
+                }
             }
             uint32_t *base = p->surface != NULL ? IOSurfaceGetBaseAddress(p->surface) : p->buffer.contents;
             for (NSUInteger y = 0; y < r.h; y++) {
@@ -1320,8 +1623,12 @@ static MTLPixelFormat seenAs(Seen *h) { return h->sort == kDepths ? MTLPixelForm
         if (h != nil) {
             [self closes:YES];
             const BOOL empty = in(3);
+            const uint64_t number = [(NSObject *)h->texture contentsNumber];
             [h->texture setPurgeableState:empty ? MTLPurgeableStateEmpty : MTLPurgeableStateVolatile];
             [h->texture setPurgeableState:MTLPurgeableStateNonVolatile];
+            if (empty && number != 0 && [(NSObject *)h->texture contentsNumber] == number) {
+                [wrong appendFormat:@"%@ was thrown away and has its number still; ", h->name];
+            }
             [self says:@"%@ was %s", h->name, empty ? "empty" : "volatile"];
             for (int kind = 0; empty && kind < 2; kind++) {
                 for (int s = 0; s < kMostSlices; s++) {
@@ -1419,6 +1726,24 @@ static MTLPixelFormat seenAs(Seen *h) { return h->sort == kDepths ? MTLPixelForm
 - (void)looksOnUntil:(_Atomic BOOL *)over
 {
     id<MTLCommandQueue> const own = [gDevice newCommandQueue];
+    // What it read of a texture between twice the same number: the next time with that number it has to be the same
+    NSMutableDictionary<NSString *, NSData *> *const seen = [NSMutableDictionary dictionary];
+    void (^const read)(Seen *, id<MTLTexture>, uint64_t, NSString *, NSData *) = ^(Seen *h, id<MTLTexture> texture, uint64_t number, NSString *how, NSData *bytes) {
+        if (number == 0 || [(NSObject *)texture contentsNumber] != number) {
+            return;
+        }
+        NSString *const key = [NSString stringWithFormat:@"%p %llu %@", texture, number, how];
+        atomic_fetch_add(&gAsked.out, seen[key] != nil);
+        if (seen[key] != nil && ![seen[key] isEqual:bytes]) {
+            @synchronized (self->numbers) {
+                [self->elsewhere appendFormat:@"%@ read %@ by another thread: number %llu before it and after it, and another time other pixels; ", h->name, how, number];
+            }
+        }
+        seen[key] = bytes;
+        if (seen.count > 200) {
+            [seen removeAllObjects];
+        }
+    };
     gChance = 77;
     while (!atomic_load(over)) {
         @autoreleasepool {
@@ -1437,7 +1762,9 @@ static MTLPixelFormat seenAs(Seen *h) { return h->sort == kDepths ? MTLPixelForm
                 [(NSObject *)gDevice dropCopiesUnusedFor:0];
             } else if (how < 3 && h->cpu) {
                 NSMutableData *pixels = [NSMutableData dataWithLength:texture.width * texture.height * 16];
+                const uint64_t number = [(NSObject *)texture contentsNumber];
                 [texture getBytes:pixels.mutableBytes bytesPerRow:texture.width * 16 bytesPerImage:pixels.length fromRegion:MTLRegionMake2D(0, 0, texture.width, texture.height) mipmapLevel:0 slice:0];
+                read(h, texture, number, @"by the processor", pixels);
             } else {
                 MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
                 pass.colorAttachments[0].texture = [gDevice newTextureWithDescriptor:descriptor(seenAs(h), 64, 64, 1, 1, MTLTextureUsageRenderTarget)];
@@ -1452,17 +1779,48 @@ static MTLPixelFormat seenAs(Seen *h) { return h->sort == kDepths ? MTLPixelForm
                 [e setFragmentBytes:&where length:sizeof(where) atIndex:0];
                 [self draw:e rect:all of:frame from:all of:frame z:0];
                 [e endEncoding];
+                const uint64_t number = [(NSObject *)texture contentsNumber];
                 [b commit];
                 [b waitUntilCompleted];
+                if (b.status == MTLCommandBufferStatusCompleted) {
+                    NSMutableData *const pixels = [NSMutableData dataWithLength:64 * 64 * 4];
+                    [pass.colorAttachments[0].texture getBytes:pixels.mutableBytes bytesPerRow:64 * 4 fromRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0];
+                    read(h, texture, number, @"by a pass", pixels);
+                }
             }
         }
     }
+}
+
+/// A buffer lies over a heap's texture for a while, and nobody is told what the program does with it
+- (void)buffersCome
+{
+    for (Place *p in places) {
+        for (Seen *h in p->handles) {
+            id<MTLHeap> const heap = h->texture.heap;
+            const uint64_t number = heap.type == MTLHeapTypePlacement ? [(NSObject *)h->texture contentsNumber] : 0;
+            if (number == 0) {
+                continue;
+            }
+            @autoreleasepool {
+                id<MTLBuffer> const over = [heap newBufferWithLength:256 options:h->texture.resourceOptions offset:h->texture.heapOffset];
+                if (over == nil || [(NSObject *)h->texture contentsNumber] != 0) {
+                    [wrong appendFormat:@"%@ has a number below a buffer%s; ", h->name, over == nil ? " (there is none)" : ""];
+                }
+            }
+            if ([(NSObject *)h->texture contentsNumber] == number) {
+                [wrong appendFormat:@"%@ has its number still when a buffer is gone that lay over it; ", h->name];
+            }
+        }
+    }
+    [numbers removeAllObjects];
 }
 
 /// Everything, by every texture
 - (void)ends
 {
     [self closes:YES];
+    [self buffersCome];
     drops = NO;
     for (int round = 0; round < 2; round++) {
         [self says:round == 0 ? @"all of it, by each texture" : @"all of it once more, when copies were given back"];
@@ -1526,6 +1884,8 @@ static NSString *play(uint64_t seed, uint32_t group, uint32_t steps, NSIndexSet 
         w->looks = [NSMutableArray array];
         w->steps = [NSMutableArray array];
         w->wrong = [NSMutableString string];
+        w->numbers = [NSMutableDictionary dictionary];
+        w->elsewhere = [NSMutableString string];
         const NSUInteger sizes[4][2] = {{300, 220}, {130, 70}, {64, 64}, {21, 13}};
         const uint32_t size = oneOf(8);
         w->width = sizes[size < 3 ? 0 : size < 6 ? 1 : size - 4][0];
@@ -1557,6 +1917,9 @@ static NSString *play(uint64_t seed, uint32_t group, uint32_t steps, NSIndexSet 
                         [w says:@"  and a pass samples %@ slice %lu level %lu", h->name, (unsigned long)slice, (unsigned long)level];
                         [w looksAt:h of:w->near slice:slice level:level rect:(struct Box){0, 0, plane.width, plane.height}];
                     }
+                    if (in(4)) {
+                        [w numberInBetween];
+                    }
                     if (w->steps.count != before && !w->drops) {
                         w->steps[before] = [NSString stringWithFormat:@"%u: %@", k, w->steps[before]];
                     }
@@ -1566,6 +1929,7 @@ static NSString *play(uint64_t seed, uint32_t group, uint32_t steps, NSIndexSet 
         [w ends];
         atomic_store(&over, YES);
         dispatch_group_wait(beside, DISPATCH_TIME_FOREVER);
+        [w->wrong appendString:w->elsewhere];
         if (said != NULL) {
             *said = w->steps;
         }
@@ -1593,6 +1957,7 @@ int main(int count, char **arguments)
         }
         const uint64_t seed = strtoull(arguments[2], NULL, 0);
         const uint32_t first = (uint32_t)atoi(arguments[3]), many = (uint32_t)atoi(arguments[4]), steps = count > 5 ? (uint32_t)atoi(arguments[5]) : 40;
+        listensToJobs();
         // Several threads, each with groups of its own: what one of them gives back is everybody's
         static _Atomic int bad;
         static _Atomic uint32_t next;
@@ -1626,7 +1991,11 @@ int main(int count, char **arguments)
         }
         });
         uint64_t (*const back)(void) = (uint64_t (*)(void))dlsym(RTLD_DEFAULT, "BroadcomV3D71CopiesGivenBack");
-        printf("copies: %u groups of %u steps, %d wrong; %llu copies were given back\n", many, steps, atomic_load(&bad), back != NULL ? back() : 0);
+        printf("copies: %u groups of %u steps, %d wrong; %llu copies were given back; %llu numbers asked, %llu not known, %llu there before, %llu when a pass had its turn, %llu of what another thread had read before\n", many, steps,
+               atomic_load(&bad), back != NULL ? back() : 0, atomic_load(&gAsked.asked), atomic_load(&gAsked.none), atomic_load(&gAsked.again), atomic_load(&gAsked.turns), atomic_load(&gAsked.out));
+        for (NSString *kind in getenv("COPIESNUMBERS") != NULL ? [gKinds.allObjects sortedArrayUsingSelector:@selector(compare:)] : nil) {
+            printf("  %s, %lu times\n", kind.UTF8String, (unsigned long)[gKinds countForObject:kind]);
+        }
         return bad != 0;
     }
 }

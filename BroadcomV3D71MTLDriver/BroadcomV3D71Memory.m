@@ -13,6 +13,7 @@
 #import "BroadcomV3D71Buffer.h"
 #import "BroadcomV3D71CommandQueue.h"
 #import "BroadcomV3D71OwnMemory.h"
+#import "BroadcomV3D71Pace.h"
 #import <mach/mach.h>
 #import <objc/runtime.h>
 
@@ -82,13 +83,11 @@ static void tellCommandBuffer(id object, SEL selector)
     }
 }
 
-/// To the log of the object's device
-static void sayOf(id object, NSString *text)
+/// Whose log is the object's, or nil
+static BroadcomV3D71Device *deviceOf(id object)
 {
     id device = [object isKindOfClass:[BroadcomV3D71Device class]] ? object : [object respondsToSelector:@selector(device)] ? [object device] : nil;
-    if ([device isKindOfClass:[BroadcomV3D71Device class]]) {
-        [(BroadcomV3D71Device *)device say:text];
-    }
+    return [device isKindOfClass:[BroadcomV3D71Device class]] ? device : nil;
 }
 
 BOOL BroadcomV3D71AnswerNothing(Class class, SEL selector, const char *const *names, unsigned count)
@@ -103,11 +102,12 @@ BOOL BroadcomV3D71AnswerNothing(Class class, SEL selector, const char *const *na
     if (!found || types == NULL || types[0] == '{') {
         return NO;
     }
-    __block atomic_flag said = ATOMIC_FLAG_INIT;
+    __block struct BroadcomV3D71Said said = {0}; // (counted here: a program may call it for each draw)
     // The arguments are not looked at, whatever they are: the block's own are the receiver and nothing else.
     IMP nothing = imp_implementationWithBlock(^void *(id object) {
-        if (!atomic_flag_test_and_set(&said)) {
-            sayOf(object, [NSString stringWithFormat:@"not written: %s of %s", sel_getName(selector), class_getName(class)]);
+        const uint64_t time = BroadcomV3D71SaidNow(&said, BroadcomV3D71Second());
+        if (time != 0) {
+            [deviceOf(object) say:[NSString stringWithFormat:@"not written: %s of %s", sel_getName(selector), class_getName(class)] time:time];
         }
         tellCommandBuffer(object, selector);
         return NULL;
@@ -115,20 +115,9 @@ BOOL BroadcomV3D71AnswerNothing(Class class, SEL selector, const char *const *na
     return class_addMethod(class, selector, nothing, types);
 }
 
-/// "not written" for each method of each class once
 static void sayNotWritten(id object, SEL selector)
 {
-    static NSMutableSet<NSString *> *said;
-    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-    NSString *what = [NSString stringWithFormat:@"%s of %s", sel_getName(selector), object_getClassName(object)];
-    os_unfair_lock_lock(&lock);
-    said = said ?: [NSMutableSet set];
-    const BOOL known = [said containsObject:what];
-    [said addObject:what];
-    os_unfair_lock_unlock(&lock);
-    if (!known) {
-        sayOf(object, [@"not written: " stringByAppendingString:what]);
-    }
+    [deviceOf(object) say:[NSString stringWithFormat:@"not written: %s of %s", sel_getName(selector), object_getClassName(object)]];
 }
 
 /// -doesNotRecognizeSelector: of our classes. It has a result, which NSObject's has not: a method of Metal's base classes that only
@@ -143,7 +132,7 @@ static void *refused(id object, SEL command, SEL selector)
         tellCommandBuffer(object, selector);
         return NULL;
     }
-    sayOf(object, [NSString stringWithFormat:@"no method %s of %s", sel_getName(selector), object_getClassName(object)]);
+    [deviceOf(object) say:[NSString stringWithFormat:@"no method %s of %s", sel_getName(selector), object_getClassName(object)]];
     ((void (*)(id, SEL, SEL))class_getMethodImplementation([NSObject class], command))(object, command, selector);
     return NULL;
 }
@@ -242,6 +231,7 @@ struct Piece {
 
 static void freePiece(io_connect_t connection, const struct Piece *piece)
 {
+    const uint64_t began = piece->handle != 0 ? BroadcomV3D71PaceGiving() : 0;
     if (piece->handle == 0 && piece->mapped != 0) {
         mach_vm_deallocate(mach_task_self(), piece->map, piece->mapped);
     } else if (piece->map != 0 && !piece->own) {
@@ -250,6 +240,7 @@ static void freePiece(io_connect_t connection, const struct Piece *piece)
     if (piece->handle != 0) {
         IOConnectCallScalarMethod(connection, kBroadcomV3D71FreeBuffer, &piece->handle, 1, NULL, NULL);
     }
+    BroadcomV3D71PaceGave(began);
     if (piece->own && piece->handle != 0) { // a job that runs may go on using it: the kext holds the pages
         mach_vm_deallocate(mach_task_self(), piece->map, piece->mapped);
     }
@@ -478,20 +469,28 @@ BOOL BroadcomV3D71SurfaceIsUncached(IOSurfaceRef surface)
     mach_vm_size_t _aliased;
     mach_vm_address_t _apart; // for tools: what the CPU has instead of `_map` (cachesPictures()), or 0
     os_unfair_lock _laterLock;
+    // Of memory that is mapped when somebody asks for its address, with that lock: whether somebody has who may keep it, so that it stays; how many passes that copy it have it now; and when the last of those was
+    // done. (Only of such passes is it known when they are through with it)
+    BOOL _others;
+    uint32_t _copying;
+    uint64_t _copied;
 }
+
+/// What this thread has a pass copy, which asks for its address and does not keep it: -beginsCopying
+static _Thread_local __unsafe_unretained BroadcomV3D71Memory *gCopying;
 
 @synthesize gpuAddress = _gpuAddress, contents = _contents;
 
-/// The kext gives no more: said the 1st, 2nd, 4th, 8th ... time, with what this program has
+/// The kext gives no more: said with what this program has, which is another each time. So it is counted here, whatever was asked for
 static void sayNoMemory(BroadcomV3D71Device *device, NSString *what, NSUInteger length, kern_return_t result)
 {
-    static _Atomic unsigned count;
-    const unsigned n = atomic_fetch_add(&count, 1) + 1;
-    if ((n & (n - 1)) == 0) {
-        [device say:[NSString stringWithFormat:@"%@ of %lu bytes: 0x%x (time %u; this program has %lu MB of the kext's memory, %lu MB that waits for "
-                                               @"jobs, and %lu MB of its own mapped for the GPU)", what, (unsigned long)length, result, n,
+    static struct BroadcomV3D71Said said;
+    const uint64_t time = BroadcomV3D71SaidNow(&said, BroadcomV3D71Second());
+    if (time != 0) {
+        [device say:[NSString stringWithFormat:@"%@ of %lu bytes: 0x%x; this program has %lu MB of the kext's memory, %lu MB that waits for "
+                                               @"jobs, and %lu MB of its own mapped for the GPU", what, (unsigned long)length, result,
                                                (unsigned long)device.currentAllocatedSize >> 20, (unsigned long)device.pool.bytes >> 20,
-                                               (unsigned long)device.wrappedBytes >> 20]];
+                                               (unsigned long)device.wrappedBytes >> 20] time:time];
     }
 }
 
@@ -512,6 +511,7 @@ static kern_return_t callForAddresses(BroadcomV3D71Device *device, uint32_t sele
             break;
         }
         [device dropCopiesUnusedFor:attempt == 0 ? 1000000000 : 0];
+        [device.surfaces empty]; // those that wait
         [device.pool empty]; // after them: what they had is there now
     }
     return result;
@@ -570,8 +570,74 @@ static kern_return_t callForAddresses(BroadcomV3D71Device *device, uint32_t sele
         [self wrap];
     }
     const uint64_t address = _gpuAddress;
+    _others = _others || gCopying != self;
     os_unfair_lock_unlock(&_laterLock);
     return address;
+}
+
+- (uint64_t)beginsCopying
+{
+    if (!_later) {
+        return self.gpuAddress;
+    }
+    os_unfair_lock_lock(&_laterLock);
+    if (_gpuAddress == 0) {
+        [self wrap];
+    }
+    const uint64_t address = _gpuAddress;
+    _copying += address != 0;
+    os_unfair_lock_unlock(&_laterLock);
+    gCopying = address != 0 ? self : nil;
+    return address;
+}
+
+- (void)endsCopying
+{
+    if (!_later) {
+        return;
+    }
+    gCopying = nil;
+    os_unfair_lock_lock(&_laterLock);
+    _copying--;
+    _copied = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    os_unfair_lock_unlock(&_laterLock);
+}
+
+/// With _laterLock: whether nobody but copying passes ever had the address, and none has it now
+- (BOOL)isIdle
+{
+    return _gpuAddress != 0 && !_others && _copying == 0;
+}
+
+- (uint64_t)idleSince
+{
+    if (!_later) {
+        return 0;
+    }
+    os_unfair_lock_lock(&_laterLock);
+    const uint64_t since = [self isIdle] ? _copied : 0;
+    os_unfair_lock_unlock(&_laterLock);
+    return since;
+}
+
+- (BOOL)givesAddressBack
+{
+    if (!_later) {
+        return NO;
+    }
+    struct Piece piece = {0};
+    os_unfair_lock_lock(&_laterLock);
+    const BOOL can = [self isIdle];
+    if (can) {
+        piece.handle = _handle;
+        _handle = _gpuAddress = 0;
+    }
+    os_unfair_lock_unlock(&_laterLock);
+    if (piece.handle != 0) {
+        freePiece(_device.connection, &piece);
+        [_device wrapped:-(int64_t)_length];
+    }
+    return can;
 }
 
 - (BOOL)mapped
@@ -655,6 +721,23 @@ static kern_return_t callForAddresses(BroadcomV3D71Device *device, uint32_t sele
     }
 }
 
+- (BOOL)holds:(uint64_t)address
+{
+    return _gpuAddress != 0 && address >= _gpuAddress && address - _gpuAddress < _length;
+}
+
+- (void)syncWritten:(BOOL)written from:(uint64_t)first to:(uint64_t)end
+{
+    if (!_wrapped || _handle == 0 || _uncached || (_device.info->works & kBroadcomV3D71SyncsParts) == 0 || ![self holds:first] || end <= first) {
+        [self syncWritten:written];
+        return;
+    }
+    // The kext counts from the beginning of the page in which `_contents` is, and what it holds ends with a page. (The last line of a picture may be told longer than its memory is)
+    const uint64_t inside = (uintptr_t)_contents & PAGE_MASK, held = round_page(inside + _length), at = inside + (first - _gpuAddress);
+    const uint64_t in[4] = {_handle, written ? kBroadcomV3D71SyncFlush : kBroadcomV3D71SyncStore, at, MIN(end - first, held - at)};
+    IOConnectCallScalarMethod(_device.connection, kBroadcomV3D71Sync, in, 4, NULL, NULL);
+}
+
 /// Whether buffers and textures are made of the program's own memory
 static BOOL makesOwn(BroadcomV3D71Device *device)
 {
@@ -715,11 +798,8 @@ static mach_vm_size_t mappedFor(NSUInteger length)
     [self keepPromise];
     if (!_own) {
         // Memory of the kext's counts for no program, and the program's own is not the driver's to give. Whoever asks takes a refusal for a fault of his.
-        static atomic_flag said = ATOMIC_FLAG_INIT;
-        if (!atomic_flag_test_and_set(&said)) {
-            [_device say:[NSString stringWithFormat:@"%lu bytes of %@ are to count for another program: they stay as they are", (unsigned long)_length,
-                                                    _wrapped ? @"the program's memory" : @"the kext's memory"]];
-        }
+        [_device say:[NSString stringWithFormat:@"%lu bytes of %@ are to count for another program: they stay as they are", (unsigned long)_length,
+                                                _wrapped ? @"the program's memory" : @"the kext's memory"]];
         return KERN_SUCCESS;
     }
     // before: it may be another program's as soon as the kernel has the call. If it refuses, one piece is made anew, no more
@@ -978,6 +1058,7 @@ static int cachesPictures(void)
 
 - (void)dealloc
 {
+    BROADCOMV3D71_PACE(GivesBack);
     const struct Piece piece = {.handle = _handle, .address = _gpuAddress, .map = _map, .mapped = _mapped, .programs = _programs, .own = _own, .cached = _cached};
     if (_pool != nil && !_handed) {
         [_pool put:piece];
@@ -1026,7 +1107,17 @@ static int cachesPictures(void)
     __weak BroadcomV3D71Device *_device; // for that line
 }
 
-enum : uint64_t { kSurfaceWaits = 2000000000, kMostSurfaceBytes = 64ull << 20 };
+enum : uint64_t { kSurfaceWaits = 2000000000 };
+/// What may wait: three pictures of 3840 x 2160 and more, as a window's surfaces take turns, and to give one an address again takes time for each of its pages. Less on a small machine
+static NSUInteger mostSurfaceBytes(void)
+{
+    static NSUInteger most;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        most = (NSUInteger)MAX(64ull << 20, MIN(256ull << 20, NSProcessInfo.processInfo.physicalMemory / 32));
+    });
+    return most;
+}
 
 - (instancetype)init
 {
@@ -1110,7 +1201,7 @@ enum : uint64_t { kSurfaceWaits = 2000000000, kMostSurfaceBytes = 64ull << 20 };
                 one->_left = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
                 [_waiting addObject:one];
                 _bytes += memory.length;
-                while (_bytes > kMostSurfaceBytes) {
+                while (_bytes > mostSurfaceBytes()) {
                     [gone addObject:[self forgetFirst]];
                     _tooMuch++;
                 }
@@ -1167,6 +1258,65 @@ enum : uint64_t { kSurfaceWaits = 2000000000, kMostSurfaceBytes = 64ull << 20 };
 - (void)empty
 {
     [self dropOlderThan:0 fromLook:NO];
+}
+
+/// How long nobody has had a surface copied before it gives its address back for another. V3DFILLRESTS=<ms>, for tools
+static uint64_t surfacesRest(void)
+{
+    static uint64_t rests;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *const said = getenv("V3DFILLRESTS");
+        rests = said != NULL ? strtoull(said, NULL, 10) * 1000000 : 1000000000;
+    });
+    return rests;
+}
+
+- (BOOL)makesRoomFor:(NSUInteger)length below:(NSUInteger)most device:(BroadcomV3D71Device *)device gone:(NSUInteger *)gone
+{
+    *gone = 0;
+    // First those that no texture is over, the longest first. Each goes without the lock, as that calls the kext
+    for (BOOL more = YES; more && device.wrappedBytes + length > most;) {
+        @autoreleasepool {
+            NSMutableArray *const goes = [NSMutableArray array];
+            os_unfair_lock_lock(&_lock);
+            more = _waiting.count != 0;
+            if (more) {
+                [goes addObject:[self forgetFirst]];
+                _tooMuch++;
+            }
+            os_unfair_lock_unlock(&_lock);
+        }
+    }
+    if (device.wrappedBytes + length <= most) {
+        return YES;
+    }
+    // Then those that no pass has copied for longest. (They are asked without the lock too: one that gets its address in this moment has its own, and comes here if the kext has no more to give)
+    NSMutableArray<BroadcomV3D71Memory *> *const all = [NSMutableArray array];
+    os_unfair_lock_lock(&_lock);
+    for (NSNumber *place in _all) {
+        for (BroadcomV3D71SurfaceMemory *one in _all[place]) {
+            [all addObject:one->_memory];
+        }
+    }
+    os_unfair_lock_unlock(&_lock);
+    while (device.wrappedBytes + length > most) {
+        const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), rests = surfacesRest();
+        BroadcomV3D71Memory *longest = nil;
+        uint64_t since = 0;
+        for (BroadcomV3D71Memory *one in all) {
+            const uint64_t its = one.idleSince;
+            if (its != 0 && now >= its + rests && (longest == nil || its < since)) {
+                longest = one;
+                since = its;
+            }
+        }
+        if (longest == nil) {
+            return NO;
+        }
+        *gone += [longest givesAddressBack]; // (NO: somebody has it again, and the next look sees that)
+    }
+    return YES;
 }
 
 - (NSUInteger)bytes

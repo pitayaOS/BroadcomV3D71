@@ -30,6 +30,8 @@
 @interface _MTLCommandBuffer (Waiting)
 - (void)waitUntilCompleted;
 - (void)commit;
+- (BOOL)commitAndWaitUntilSubmitted;
+- (BOOL)commitAndWaitUntilSubmittedWithDeadline:(uint64_t)deadline;
 @end
 
 /// The error of a command buffer that goes on in another, which both have, and whether it is a network's
@@ -206,6 +208,8 @@ NSError *BroadcomV3D71GraphRan(BroadcomV3D71CommandBuffer *buffer, NSError *erro
 
 - (void)commit
 {
+    BROADCOMV3D71_OWN_CALL;
+    BroadcomV3D71CommandBuffer *const paced = [self paceCommits];
     if (hasGraph() && isCommitAndContinue(ptrauth_strip(__builtin_return_address(0), ptrauth_key_return_address))) {
         // MPS has made the next one already, on this thread
         BroadcomV3D71CommandBuffer *next = [(BroadcomV3D71GraphNewest *)NSThread.currentThread.threadDictionary[kNewest] buffer];
@@ -218,6 +222,28 @@ NSError *BroadcomV3D71GraphRan(BroadcomV3D71CommandBuffer *buffer, NSError *erro
     }
     [self noteCommit];
     [super commit];
+    [paced paceReturns];
+}
+
+// How Core Animation commits WindowServer's pictures. In macOS 26.5 Metal's own calls -commit, which only puts the buffer into the queue, and then has the queue run it; in 27.3 it does not go through
+// -commit. So these two are here for the times alone: the return is the outer one's
+
+- (BOOL)commitAndWaitUntilSubmitted
+{
+    BROADCOMV3D71_OWN_CALL;
+    BroadcomV3D71CommandBuffer *const paced = [self paceCommits];
+    const BOOL submitted = [super commitAndWaitUntilSubmitted];
+    [paced paceReturns];
+    return submitted;
+}
+
+- (BOOL)commitAndWaitUntilSubmittedWithDeadline:(uint64_t)deadline
+{
+    BROADCOMV3D71_OWN_CALL;
+    BroadcomV3D71CommandBuffer *const paced = [self paceCommits];
+    const BOOL submitted = [super commitAndWaitUntilSubmittedWithDeadline:deadline];
+    [paced paceReturns];
+    return submitted;
 }
 
 - (void)waitUntilCompleted

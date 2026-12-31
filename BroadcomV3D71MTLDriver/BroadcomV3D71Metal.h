@@ -266,7 +266,7 @@ enum { kBroadcomV3D71CPUType = 0x01563344 };
 @end
 
 /// What a program asks of an object of `class` that the object does not have, so that the program does not end there with
-/// "unrecognized selector": for a class's +load. Two kinds of calls are answered with nothing or zero, and said once to the device's log:
+/// "unrecognized selector": for a class's +load. Two kinds of calls are answered with nothing or zero, and said to the device's log:
 /// those that Metal's base class has only to refuse them, and those of the protocols of
 /// the class that nobody has written. -respondsToSelector: still says NO of the second kind, so that whoever asks first takes the way
 /// that needs no such method. What is in no protocol, returns more than a word, or would call a block when it is done still ends the
@@ -278,7 +278,7 @@ void BroadcomV3D71AnswerMissing(Class class);
 void BroadcomV3D71AddProtocols(Class class, const char *const _Nonnull *_Nonnull names, unsigned count);
 
 /// For a class's +resolveInstanceMethod:, while much of a protocol is not written: gives `class` a method for `selector`, if one of
-/// the protocols `names` has it, that says once to the device's log what was asked and does nothing; it returns nothing, or zero.
+/// the protocols `names` has it, that says to the device's log what was asked and does nothing; it returns nothing, or zero.
 /// So a program goes on past what this driver cannot do yet, with a picture that lacks it, and the log says what to write next. If
 /// what was asked for is work (a draw, a dispatch, a copy, an encoder), its command buffer ends with an error.
 /// NO: the protocols have no such method.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /* pixels.c: whether the plug-in reads out of an instruction what Mesa's unpacker does, as far as a pass that need not load its tiles depends on it (BroadcomV3D71PixelsOf: does
- * it leave samples out, does it read the tile). For random words, half of which have a register of the tile where one half of them writes. tools/pixels.sh builds and runs it. */
+ * it leave samples out, does it read the tile), and for draws that go through windows (BroadcomV3D71AsksItsGroup). For random words, half of which have a register of the tile where one half of them writes. tools/pixels.sh builds and runs it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include "broadcom/common/v3d_device_info.h"
@@ -20,7 +20,7 @@ int main(int argc, char **argv)
 {
 	const long words = argc > 1 ? atol(argv[1]) : 20000000;
 	uint64_t seed = 0x9e3779b97f4a7c15;
-	long read = 0, wrong = 0, found[4] = { 0 }, beside = 0;
+	long read = 0, wrong = 0, found[4] = { 0 }, beside = 0, asks = 0;
 	for (long n = 0; n < words; n++) {
 		seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
 		uint64_t word = seed * 0x2545f4914f6cdd1d;
@@ -41,10 +41,18 @@ int main(int argc, char **argv)
 		const bool idle = (!v3d_qpu_add_op_has_dst(i.alu.add.op) || !v3d_qpu_mul_op_has_dst(i.alu.mul.op)) && (said & ~is) == kBroadcomV3D71DropsSamples && (is & ~said) == 0;
 		found[is]++;
 		beside += !some && (adds || multiplies) && (i.flags.ac != V3D_QPU_COND_NONE || i.flags.mc != V3D_QPU_COND_NONE);
+		bool group;
+		switch (i.alu.add.op) {
+		case V3D_QPU_A_EIDX: case V3D_QPU_A_BALLOT: case V3D_QPU_A_BCASTF: case V3D_QPU_A_ALLEQ: case V3D_QPU_A_ALLFEQ: case V3D_QPU_A_SHUFFLE: group = true; break;
+		default: group = false;
+		}
+		asks += group;
+		if (group != BroadcomV3D71AsksItsGroup(&word, 1) && wrong++ < 5)
+			printf("pixels: FAILED: %016llx: whether it asks for its group is %d\n", (unsigned long long)word, group);
 		if (said != is && !idle && wrong++ < 5)
 			printf("pixels: FAILED: %016llx is %d and not %d\n", (unsigned long long)word, is, said);
 	}
-	printf("pixels: %ld instructions: %ld leave samples out, %ld read the tile, %ld do both; %ld write it whole beside a half with a condition; %ld wrong\n",
-	       read, found[1], found[2], found[3], beside, wrong);
-	return wrong != 0 || found[1] < 1000 || found[2] < 1000 || beside < 1000;
+	printf("pixels: %ld instructions: %ld leave samples out, %ld read the tile, %ld do both; %ld write it whole beside a half with a condition; %ld ask for others of their group; %ld wrong\n",
+	       read, found[1], found[2], found[3], beside, asks, wrong);
+	return wrong != 0 || found[1] < 1000 || found[2] < 1000 || beside < 1000 || asks < 1000;
 }

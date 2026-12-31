@@ -7,10 +7,13 @@
 //
 
 #import "BroadcomV3D71CommandQueue.h"
+#import "BroadcomV3D71Again.h"
+#import "BroadcomV3D71Pace.h"
 #import "BroadcomV3D71Counters.h"
 #import "BroadcomV3D71Graph.h"
 #import "BroadcomV3D71ResidencySet.h"
 #import "BroadcomV3D71Memory.h"
+#import "BroadcomV3D71Misses.h"
 #import "BroadcomV3D71Printing.h"
 #import <pthread.h>
 #import <unistd.h>
@@ -39,6 +42,14 @@ uint32_t BroadcomV3D71Rank(void)
     return gRank;
 }
 
+void BroadcomV3D71WithRank(uint32_t rank, void (^runs)(void))
+{
+    const uint32_t before = gRank;
+    gRank = rank;
+    runs();
+    gRank = before;
+}
+
 NSArray *BroadcomV3D71Joined(NSArray *list, NSArray *more, id one)
 {
     NSMutableArray *all = [[NSMutableArray alloc] initWithCapacity:list.count + more.count + 1];
@@ -60,6 +71,12 @@ NSArray *BroadcomV3D71Joined(NSArray *list, NSArray *more, id one)
     NSUInteger _priority, _backgroundPriority;
     NSMutableSet *_sets; // the residency sets that were added
     dispatch_queue_t _runner; // where the queue's command buffers run, one after the other, apart from the thread that commits them
+    struct BroadcomV3D71Misses _misses; // for whoever runs them
+    uint64_t _freshFor;                 // the end of a program behind which the screen was drawn anew last,
+    uint64_t _freshSince;               // the first one for which it has not been yet; 0: there is none,
+    uint64_t _freshAt;                  // and when it was
+    uint64_t _displayAt;                // when the last buffer that drew into a display's surface was through
+    uint32_t _fresh;                    // how often that was
 }
 
 + (void)load
@@ -88,12 +105,14 @@ NSArray *BroadcomV3D71Joined(NSArray *list, NSArray *more, id one)
 
 - (id<MTLCommandBuffer>)commandBuffer
 {
+    BROADCOMV3D71_OWN_CALL;
     return [[BroadcomV3D71CommandBuffer alloc] initWithQueue:self retainedReferences:YES];
 }
 
 /// Metal's base class makes the buffer and leaves the descriptor's log out, which drivers have to put in
 - (id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)descriptor
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71CommandBuffer *buffer = (BroadcomV3D71CommandBuffer *)[super commandBufferWithDescriptor:descriptor];
     [buffer takeLog:descriptor.logState];
     return buffer;
@@ -101,6 +120,7 @@ NSArray *BroadcomV3D71Joined(NSArray *list, NSArray *more, id one)
 
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences
 {
+    BROADCOMV3D71_OWN_CALL;
     return [[BroadcomV3D71CommandBuffer alloc] initWithQueue:self retainedReferences:NO];
 }
 
@@ -241,6 +261,7 @@ static void **completionQueueOf(BroadcomV3D71CommandQueue *queue)
     NSArray *committed = [NSArray arrayWithObjects:buffers count:count];
     for (BroadcomV3D71CommandBuffer *buffer in committed) {
         [buffer noteCommit]; // (one that came here in another way than by -commit)
+        [buffer paceAsks:count];
     }
     static BOOL synchronous;
     static dispatch_once_t once;
@@ -265,6 +286,7 @@ static void **completionQueueOf(BroadcomV3D71CommandQueue *queue)
 /// When the GPU worked for a command buffer, in mach_absolute_time()'s units. `ended` is 0: it did not
 struct Worked {
     uint64_t began, ended;
+    struct BroadcomV3D71PaceJobs *pace; // BroadcomV3D71Pace.h, or NULL
 };
 static _Thread_local struct Worked *gWorked; // of the buffer that this thread runs, or NULL
 
@@ -285,19 +307,39 @@ static BOOL wasRun(const struct BroadcomV3D71DrawResult *result)
     return result->failed == kBroadcomV3D71DrawDone || (why != kIOReturnOffline && why != kIOReturnNoMemory && why != kIOReturnBadArgument && why != kIOReturnUnsupported);
 }
 
+/// Whether the kext told how long the GPU worked, of both halves of a pass: of a job that failed it does not, nor where it found the end without an interrupt
+static BOOL isTimed(uint32_t selector, const void *job, const struct BroadcomV3D71DrawResult *result)
+{
+    const struct BroadcomV3D71Draw *const draw = selector == kBroadcomV3D71Draw ? job : NULL;
+    return result->failed == kBroadcomV3D71DrawDone && result->renderMicroseconds != 0 && (draw == NULL || draw->binStart == draw->binEnd || result->binMicroseconds != 0);
+}
+
 kern_return_t BroadcomV3D71RunOnGPU(BroadcomV3D71Device *device, uint32_t selector, const void *job, size_t bytes, struct BroadcomV3D71DrawResult *result)
 {
     const uint64_t asked = mach_absolute_time();
     size_t size = sizeof(*result);
     struct BroadcomV3D71ToldCalls *const told = BroadcomV3D71ToldNow();
-    const uint64_t toldFrom = told != NULL ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+    const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     const kern_return_t called = IOConnectCallStructMethod(device.connection, selector, job, bytes, result, &size);
+    const uint64_t until = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (called == KERN_SUCCESS && isTimed(selector, job, result)) {
+        BroadcomV3D71JobTook(until - from, result->binMicroseconds + result->renderMicroseconds);
+    }
     if (told != NULL) {
-        told->lastEnded = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        told->firstBegan = told->calls++ == 0 ? toldFrom : told->firstBegan;
-        told->nanoseconds += told->lastEnded - toldFrom;
+        told->lastEnded = until;
+        told->firstBegan = told->calls++ == 0 ? from : told->firstBegan;
+        told->nanoseconds += told->lastEnded - from;
         told->sorting += called == KERN_SUCCESS ? result->binMicroseconds : 0;
         told->drawing += called == KERN_SUCCESS ? result->renderMicroseconds : 0;
+    }
+    if (gWorked != NULL && gWorked->pace != NULL) {
+        struct BroadcomV3D71PaceJobs *const pace = gWorked->pace;
+        const uint64_t ended = mach_absolute_time();
+        BroadcomV3D71PaceJob(asked, ended, called == KERN_SUCCESS ? result->binMicroseconds + result->renderMicroseconds : 0, called == KERN_SUCCESS && isTimed(selector, job, result));
+        pace->lastEnded = ended;
+        pace->firstBegan = pace->jobs++ == 0 ? asked : pace->firstBegan;
+        pace->sorting += called == KERN_SUCCESS ? result->binMicroseconds : 0;
+        pace->drawing += called == KERN_SUCCESS ? result->renderMicroseconds : 0;
     }
     if (gWorked != NULL && called == KERN_SUCCESS && wasRun(result)) {
         gWorked->ended = mach_absolute_time();
@@ -317,6 +359,60 @@ static __thread int gOwn;    // and of this one, which may be in a block that su
 BOOL BroadcomV3D71OthersRun(void)
 {
     return atomic_load(&gRunning) > gOwn;
+}
+
+/// Whether the screen is to be drawn anew with this picture, as a program has ended. When one goes that still draws, a strip of its window can stay on the screen, in all of WindowServer's surfaces: its place then counts as
+/// drawn, or as the same as before, and is copied from one surface to the next until something changes there (seen on macOS 26.5 with programs that end by exit()). Nothing in what we are
+/// asked to draw shows that. So behind each end everything is drawn once more, at most once a second (and not by the limit for draws that are left out: where a program ends every few seconds that would let one through a minute). Not at once: the pictures without the window come first; and not in the middle of a movement, as it is a large picture, but within a second.
+/// V3DFRESH=0, v3dfresh=0, or "pace fresh=0" while macOS runs: not
+- (BOOL)isFresh:(BroadcomV3D71CommandBuffer *)buffer
+{
+    enum : uint64_t { kMoment = 100 * NSEC_PER_MSEC, kLatest = NSEC_PER_SEC, kStill = 150 * NSEC_PER_MSEC, kBetween = NSEC_PER_SEC }; // (still: longer than one picture takes, and a film's come more often)
+    static BOOL never;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        never = !BroadcomV3D71IsWindowServer() || !BroadcomV3D71IsOn("V3DFRESH", "v3dfresh=0");
+    });
+    if (never || !buffer.drewDisplay || BroadcomV3D71IsOff(kBroadcomV3D71OffFresh)) {
+        return NO;
+    }
+    const uint64_t ended = BroadcomV3D71ProgramEnded(_device.registryID), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), before = _displayAt;
+    _displayAt = now;
+    if (ended > _freshFor && _freshSince == 0) {
+        _freshSince = ended;
+    }
+    const BOOL early = now < ended + kMoment;
+    if (_freshSince == 0 || (now < _freshSince + kLatest && (early || now < before + kStill)) || (_freshAt != 0 && now < _freshAt + kBetween)) {
+        return NO;
+    }
+    // (another one has ended just now, and its window may still be there: that one's turn comes a second later)
+    _freshFor = early ? _freshFor : ended;
+    _freshSince = early ? ended : 0;
+    _freshAt = now;
+    [_device note:[NSString stringWithFormat:@"v3dfresh: a program ended %.2f s ago, and the screen is drawn anew: %u times so far; %u helpers ended without it", (double)(now - ended) / NSEC_PER_SEC, ++_fresh,
+                                             BroadcomV3D71HelpersEnded()]];
+    return YES;
+}
+
+/// The error of a buffer that has run. One that WindowServer is told by, where draws were left out of this one or of others before it or a program has ended, else its own
+- (NSError *)endsWith:(NSError *)error of:(BroadcomV3D71CommandBuffer *)buffer
+{
+    const BOOL fresh = [self isFresh:buffer];
+    NSError *const missing = buffer.missing;
+    if (missing == nil) {
+        BroadcomV3D71WentWell(kBroadcomV3D71FailedDraws);
+    }
+    if (error != nil) {
+        _misses.owes = false; // (it is told by that)
+        return error;
+    }
+    if (fresh) {
+        _misses.owes = false; // (all is drawn anew by that, too)
+    } else if ((missing == nil && !_misses.owes) || !BroadcomV3D71MissesTells(&_misses, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), missing != nil)) {
+        return nil;
+    }
+    return missing ?: [NSError errorWithDomain:MTLCommandBufferErrorDomain code:MTLCommandBufferErrorInvalidResource
+                                      userInfo:@{NSLocalizedDescriptionKey : @"nothing is wrong with this picture: all is to be drawn anew, as a program has ended, or as a draw was left out before it"}];
 }
 
 - (void)runCommandBuffers:(NSArray *)buffers
@@ -342,14 +438,31 @@ BOOL BroadcomV3D71OthersRun(void)
             }
             const uint64_t start = mach_absolute_time();
             BroadcomV3D71PerfCommitBegins();
-            struct Worked worked = {0}, *const outer = gWorked; // (a program can commit to another queue in a block that is called here)
+            struct BroadcomV3D71PaceJobs pace = {0};
+            const struct BroadcomV3D71PaceNote *const paced = buffer.paced;
+            struct Worked worked = {.pace = paced != NULL ? &pace : NULL}, *const outer = gWorked; // (a program can commit to another queue in a block that is called here)
             gWorked = &worked;
+            struct BroadcomV3D71PaceSplit split, *outerSplit = NULL;
+            const BOOL asked = atomic_load_explicit(&BroadcomV3D71PaceRun, memory_order_relaxed) != 0; // (else nobody looks at whose parts these are)
+            if (paced != NULL) {
+                memset(&split, 0, sizeof(split));
+            }
+            if (asked || paced != NULL) {
+                outerSplit = BroadcomV3D71PaceSplits(paced != NULL ? &split : NULL);
+            }
             NSError *error = [buffer runWithScheduled:^{
                 [buffer didScheduleWithStartTime:start endTime:start error:nil];
-            }];
+            }]; // (no way leads past what follows: Metal calls this in a block of libdispatch's, and what a handler throws ends the program there)
+            error = [self endsWith:error of:buffer];
             gWorked = outer;
             const uint64_t end = mach_absolute_time();
-            BroadcomV3D71AsksForPictures();
+            if (asked || paced != NULL) {
+                BroadcomV3D71PaceSplits(outerSplit);
+            }
+            if (paced != NULL) {
+                BroadcomV3D71PaceRan(paced, &pace, &split, end);
+            }
+            BroadcomV3D71AsksForPictures(_device);
             // What the program is told: from the beginning of the first job to the end of the last. Waits for events, compiling and copying before the first are not
             // the GPU's time, by which games choose how much they draw. Both lie between `start` and `end`, so a queue's buffers follow each other. A buffer without
             // a job of the GPU's has all of its run. V3DTIMES=0, v3dtimes=0: every buffer has all of its run.
@@ -361,10 +474,11 @@ BOOL BroadcomV3D71OthersRun(void)
             const BOOL known = ofJobs && worked.ended != 0;
             const uint64_t began = known ? worked.began : start, ended = known ? worked.ended : end;
             BroadcomV3D71PerfCommitEnds(_device, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-            // The first failures are said: a program that draws every frame would fill the log with the same one
-            static _Atomic unsigned failures;
-            if (error != nil && atomic_fetch_add(&failures, 1) < 16) {
+            if (error != nil) {
+                BroadcomV3D71Failed(kBroadcomV3D71FailedBuffers);
                 [_device say:[NSString stringWithFormat:@"a command buffer failed: %@", error.localizedDescription]];
+            } else {
+                BroadcomV3D71WentWell(kBroadcomV3D71FailedBuffers);
             }
             // A program is told of completions on the queue that it chose for them, in the order of the buffers.
             if (completions != nil) {
@@ -398,6 +512,8 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
     NSSet<BroadcomV3D71Memory *> *_namedMemory;         // and the memory of these
     NSError *_failure;                         // nothing runs then
     NSError *_lacking;                         // all runs, and the buffer still ends with it
+    NSError *_missing;                         // WindowServer's: a draw is left out
+    BOOL _drewDisplay;                         // and a job of it has drawn into a display's surface
     NSUInteger _parts;                         // of the pass that ends next
     NSMutableIndexSet *_faulted;               // the encoders that got an error
     NSRange _running;                          // the encoders of the job that runs
@@ -415,6 +531,7 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
     BOOL _askedForLines;                       // there are `_lines`, or there will be none
     BOOL _tells;                               // V3DPICTURE (BroadcomV3D71Told.h): each job is to say what it is, and when
     uint64_t _made;
+    struct BroadcomV3D71PaceNote _paced;       // BroadcomV3D71Pace.h
     NSMutableData *_drawn;                     // -drawsInto:of: (struct BroadcomV3D71Place)
 }
 
@@ -424,8 +541,14 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
     if (self != nil) {
         _stopped = NSNotFound;
         _guard = [NSObject new];
+        static _Atomic uint64_t buffers;
+        _number = atomic_fetch_add_explicit(&buffers, 1, memory_order_relaxed) + 1;
         _tells = BroadcomV3D71TellsPictures();
         _made = _tells ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+        const uint32_t run = atomic_load_explicit(&BroadcomV3D71PaceRun, memory_order_relaxed);
+        if (__builtin_expect(run != 0, 0)) {
+            BroadcomV3D71PaceMade(&_paced, run);
+        }
         BroadcomV3D71GraphBegins(self);
     }
     return self;
@@ -508,12 +631,14 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
 - (void)takeTimes:(BroadcomV3D71SamplePlaces *)places
 {
     if (places != nil) {
-        [self add:[BroadcomV3D71Job jobWithBlock:^NSError * {
+        BroadcomV3D71Job *const job = [BroadcomV3D71Job jobWithBlock:^NSError * {
             for (BroadcomV3D71CounterSamples *samples in places) {
                 [samples takeAt:[places objectForKey:samples]];
             }
             return nil;
-        }] of:NSMakeRange([self endedEncoders], 0)];
+        }];
+        job.notEarly = kBroadcomV3D71HasSample;
+        [self add:job of:NSMakeRange([self endedEncoders], 0)];
     }
 }
 
@@ -526,6 +651,7 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
 
 - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)descriptor
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71SamplePlaces *begins = nil, *ends = nil;
     BroadcomV3D71SamplesOfPass(descriptor, &begins, &ends);
     [self takeTimes:begins thenAtEnd:ends];
@@ -534,6 +660,7 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
 
 - (id<MTLParallelRenderCommandEncoder>)parallelRenderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)descriptor
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71SamplePlaces *begins = nil, *ends = nil;
     BroadcomV3D71SamplesOfPass(descriptor, &begins, &ends);
     [self takeTimes:begins thenAtEnd:ends];
@@ -547,12 +674,14 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
 
 - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)type
 {
+    BROADCOMV3D71_OWN_CALL;
     [self takeLastTimes];
     return [[BroadcomV3D71ComputeCommandEncoder alloc] initWithCommandBuffer:self dispatchType:type];
 }
 
 - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)descriptor
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71SamplePlaces *begins = nil, *ends = nil;
     BroadcomV3D71SamplesOfDispatches(descriptor, &begins, &ends);
     [self takeTimes:begins thenAtEnd:ends];
@@ -561,12 +690,14 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
 
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder
 {
+    BROADCOMV3D71_OWN_CALL;
     [self takeLastTimes];
     return [[BroadcomV3D71BlitCommandEncoder alloc] initWithCommandBuffer:self];
 }
 
 - (id<MTLBlitCommandEncoder>)blitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)descriptor
 {
+    BROADCOMV3D71_OWN_CALL;
     BroadcomV3D71SamplePlaces *begins = nil, *ends = nil;
     BroadcomV3D71SamplesOfCopies(descriptor, &begins, &ends);
     [self takeTimes:begins thenAtEnd:ends];
@@ -625,6 +756,7 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
         return nil;
     }];
     job.always = YES;
+    job.notEarly = kBroadcomV3D71HasEvent;
     [self add:job of:NSMakeRange([self endedEncoders], 0)];
 }
 
@@ -681,6 +813,7 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
         [device say:[text stringByAppendingString:@": the command buffer ends"]];
         return [NSError errorWithDomain:MTLCommandBufferErrorDomain code:MTLCommandBufferErrorTimeout userInfo:@{NSLocalizedDescriptionKey : text}];
     }];
+    job.notEarly = kBroadcomV3D71HasEvent;
     [self add:job of:NSMakeRange([self endedEncoders], 0)];
 }
 
@@ -793,6 +926,7 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
 
 - (void)settles:(BOOL)writes
 {
+    BROADCOMV3D71_PACE(Flushes);
     for (BroadcomV3D71Memory *memory in _owed) {
         [memory syncWritten:YES];
     }
@@ -894,11 +1028,45 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
     }
 }
 
+- (BroadcomV3D71CommandBuffer *)paceCommits
+{
+    if (_paced.run == 0) {
+        return nil;
+    }
+    BroadcomV3D71PaceCommits(&_paced, _jobs, YES);
+    return self;
+}
+
+- (void)paceReturns
+{
+    BroadcomV3D71PaceReturns(&_paced);
+}
+
+- (void)paceAsks:(NSUInteger)count
+{
+    if (__builtin_expect(_paced.picture != 0 || _paced.other != 0, 0)) {
+        const uint64_t began = mach_absolute_time();
+        // Only the display's driver knows which surfaces are its own, and is not asked here: the name and the size stand for that
+        const enum BroadcomV3D71NotEarly why = [self whyNotEarly:count shows:^BOOL(BroadcomV3D71Texture *texture) {
+            return BroadcomV3D71PaceLooksShown(texture);
+        }];
+        BroadcomV3D71PaceAsked(&_paced, why, began);
+    }
+}
+
+- (const struct BroadcomV3D71PaceNote *)paced
+{
+    return _paced.picture != 0 ? &_paced : NULL;
+}
+
 // It may run long after the commit: Metal hands the driver the buffers of a queue one after the other, and this one gets the next when the one before has run. Metal attaches the queue's sets
 // to a buffer when that is committed, and they stay attached if the queue loses them. What is taken out of a set by the time the buffer runs still counts, which is more than Metal promises, and what comes into one
 // counts from then on (-looksAtSets). And who looks for a surface that is not in use must not find one of this buffer's.
 - (void)noteCommit
 {
+    if (_paced.run != 0) { // (of one that came in another way than by a commit in BroadcomV3D71Graph.m)
+        BroadcomV3D71PaceCommits(&_paced, _jobs, NO);
+    }
     if (!_took) {
         NSArray *const ofQueue = [(BroadcomV3D71CommandQueue *)self.commandQueue residencySets];
         _attached = ofQueue.count + _sets.count != 0 ? [ofQueue ?: @[] arrayByAddingObjectsFromArray:_sets ?: @[]] : nil;
@@ -906,6 +1074,46 @@ static const char *const kBufferProtocols[] = {"MTLCommandBuffer", "MTLCommandBu
         [self looksAtSets];
         [self holdSurfaces];
     }
+}
+
+- (enum BroadcomV3D71NotEarly)whyNotEarly:(NSUInteger)count shows:(BOOL (^)(BroadcomV3D71Texture *))shows
+{
+    if (count != 1) {
+        return kBroadcomV3D71NotAlone;
+    }
+    enum BroadcomV3D71NotEarly why = _failure != nil ? kBroadcomV3D71NotDraws : _atScheduling != nil ? kBroadcomV3D71HasEvent : self.hasResidencySets ? kBroadcomV3D71HasSet
+        : _ends != nil ? kBroadcomV3D71HasSample : kBroadcomV3D71NotEarlies;
+    BOOL shown = NO;
+    for (BroadcomV3D71Job *job in _jobs) {
+        if (job.attachments == nil) {
+            why = MIN(why, job.notEarly != 0 ? job.notEarly : kBroadcomV3D71NotDraws);
+            continue;
+        }
+        // (one with a list of commands is both, and it is the list that is told)
+        why = MIN(why, job.makesDrawsLate ? kBroadcomV3D71NotReady : [job onlyDraws] ? kBroadcomV3D71NotEarlies : kBroadcomV3D71NotDraws);
+        for (BroadcomV3D71Texture *texture in job.targets) {
+            if (shows(texture)) {
+                shown = YES;
+            } else if (texture.iosurface != NULL || texture.buffer != nil || texture.memory.programs) {
+                why = MIN(why, kBroadcomV3D71NotOurs);
+            }
+        }
+        for (id resource in job.resources) {
+            BroadcomV3D71Buffer *const buffer = [resource isKindOfClass:[BroadcomV3D71Buffer class]] ? resource : nil;
+            if (buffer.iosurface != NULL || (buffer.memory.programs && [self othersSee:buffer.memory])) {
+                why = MIN(why, kBroadcomV3D71OverSurface);
+            }
+        }
+        for (BroadcomV3D71Texture *texture in job.sampled) {
+            if (texture.sampledInPlace) {
+                why = MIN(why, kBroadcomV3D71InPlace);
+            } else if (texture.iosurface != NULL && texture.notesWhatItLacks && !shows(texture) && !texture.copyIsCurrent) {
+                why = MIN(why, kBroadcomV3D71LacksTiles);
+            }
+        }
+    }
+    why = shown ? why : MIN(why, kBroadcomV3D71NotShown);
+    return why == kBroadcomV3D71NotEarlies ? kBroadcomV3D71Early : why;
 }
 
 /// After the commit: what the sets name now comes to what they have named since. Before each job, as one may have waited for an event meanwhile: cheap if no set was committed again
@@ -980,6 +1188,30 @@ static MTLCommandBufferError codeOf(NSString *why)
     }
 }
 
+- (void)misses:(NSString *)why
+{
+    BroadcomV3D71Failed(kBroadcomV3D71FailedDraws);
+    if (!BroadcomV3D71IsWindowServer()) {
+        [self lacks:why];
+        return;
+    }
+    @synchronized(_guard) {
+        _missing = _missing ?: [NSError errorWithDomain:MTLCommandBufferErrorDomain code:codeOf(why) userInfo:@{NSLocalizedDescriptionKey : why}];
+    }
+}
+
+- (NSError *)missing
+{
+    @synchronized(_guard) {
+        return _missing;
+    }
+}
+
+- (BOOL)drewDisplay
+{
+    return _drewDisplay;
+}
+
 - (void)lacksEncoder:(NSString *)why
 {
     [self lacksEncoder:why code:codeOf(why)];
@@ -1003,7 +1235,8 @@ static MTLCommandBufferError codeOf(NSString *why)
 {
     NSMutableSet *surfaces = nil;
     for (BroadcomV3D71Job *job in _jobs) {
-        for (id resource in job.resources) {
+        // (what a function finds by an argument buffer is among those that it samples, and not always among its resources)
+        for (id resource in job.sampled.count != 0 ? [job.resources arrayByAddingObjectsFromArray:job.sampled] ?: job.sampled : job.resources) {
             IOSurfaceRef surface = NULL;
             if ([resource isKindOfClass:[BroadcomV3D71Texture class]]) {
                 BroadcomV3D71Texture *texture = resource;
@@ -1072,6 +1305,11 @@ static uint64_t longestLoops(void)
         BroadcomV3D71TellsNow(&told->calls);
     }
     NSError *failed = [job run];
+    if (BroadcomV3D71IsWindowServer() && !_drewDisplay) {
+        for (id texture in job.written) {
+            _drewDisplay |= [texture isKindOfClass:[BroadcomV3D71Texture class]] && [(BroadcomV3D71Texture *)texture isOfDisplay];
+        }
+    }
     if (told != nil) {
         BroadcomV3D71TellsNow(toldBefore);
         told->ended = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);

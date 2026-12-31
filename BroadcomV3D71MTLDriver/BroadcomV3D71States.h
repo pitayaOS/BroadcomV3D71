@@ -98,6 +98,7 @@ struct BroadcomV3D71Drawing {
     const struct BroadcomV3D71Stream *streams;     // of its programs for sorting, for vertices and for fragments
     uint32_t fragmentCode, vertexCode, binCode;    // the GPU's addresses of the three programs
     uint8_t pixels;                                // what the first of them does with its pixels: BroadcomV3D71PixelsOf()
+    BOOL asksItsGroup;                             // and whether it goes by others that are shaded with one: BroadcomV3D71AsksItsGroup()
     uint8_t touches;                               // the colour attachments that it gives a colour for, or may read in the tile, a bit for each
     uint32_t spill;                                // of memory for a program to put values aside; 0: no program does
     __unsafe_unretained BroadcomV3D71Memory *codeMemory, *spillMemory; // held by the pipeline: for a job's file
@@ -122,6 +123,7 @@ struct BroadcomV3D71Drawing {
     BOOL alphaToCoverage;
     uint8_t sampleMask;                            // a bit for each sample that may be drawn at all; 0: none
     __unsafe_unretained BroadcomV3D71KnownDraws *known; // held by the pipeline: programs for the numbers that draws with these come with. Nil: there are none
+    uint32_t general;                              // of a program for known numbers: how many instructions the one for any has. 0: it is that
     BOOL noMemory;                                 // `programs` is NULL because there is no memory for them now: the next draw may have them
 };
 
@@ -149,13 +151,16 @@ struct BroadcomV3D71PatchPipeline {
 
 /// What a draw is made with: the functions for vertices and pixels, and how the pixels go into the pictures. The functions are
 /// compiled when it is made. If they cannot be, the pipeline is still made, since programs like WindowServer end when one is not:
-/// the log says once what the compiler lacks, and what is drawn with it leaves no trace.
+/// the log says what the compiler lacks, and what is drawn with it leaves no trace.
 @interface BroadcomV3D71RenderPipelineState : _MTLRenderPipelineState <MTLRenderPipelineState>
 @property (readonly, nonatomic) MTLRenderPipelineDescriptor *descriptor;
 /// Why nothing can ever be drawn with it, or nil: the device hands on such a pipeline to WindowServer only
 @property (readonly, nonatomic) NSString *refused;
 /// Its `programs` are NULL if nothing can be drawn with it, or not now (`noMemory`)
 @property (readonly, nonatomic) const struct BroadcomV3D71Drawing *drawing; // (tools/calls.m asks for it by its name)
+/// The pipeline to draw with now: itself, but if its programs were not to be had when it was made, for a reason that may pass (BroadcomV3D71Again.h). Then it is made once more
+/// whenever it is asked for this, once a second at most, and as soon as that goes well another one like it is given, which it holds
+@property (readonly, nonatomic, direct) BroadcomV3D71RenderPipelineState *atLast;
 /// A number for all that the binner's list is told of a pipeline: two with the same number are the same there. Never 0
 @property (readonly, nonatomic, direct) uint32_t state;
 /// Not NULL: it is one for patches, and nothing but the draws of patches can be drawn with it. NULL: it is not, and they cannot. The same for

@@ -7997,9 +7997,19 @@ static void childDraws(void)
     printf("%lu draws, %lu dispatches, %llx\n", (unsigned long)count, (unsigned long)dispatches, sum);
 }
 
-/// The files of a folder by name
+/// The files of a folder by name, with those that this process is still writing
 static NSDictionary<NSString *, NSData *> *filesIn(NSString *folder)
 {
+    static void (*allIsWritten)(void);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Dl_info info;
+        dladdr((void *)class_getMethodImplementation([gOurs class], @selector(initWithAcceleratorPort:)), &info);
+        allIsWritten = dlsym(dlopen(info.dli_fname, RTLD_NOLOAD | RTLD_LAZY), "BroadcomV3D71AllIsWritten");
+    });
+    if (allIsWritten != NULL) {
+        allIsWritten();
+    }
     NSMutableDictionary *files = [NSMutableDictionary dictionary];
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
         NSString *path = [folder stringByAppendingPathComponent:name];
@@ -8022,10 +8032,10 @@ static void checkKeptFiles(void)
     NSString *first = childOf(@"child:draws", folder(0));
     NSDictionary<NSString *, NSData *> *good = filesIn(folder(0));
     NSString *again = childOf(@"child:draws", folder(0));
-    // one of the pipeline, one of the keyed pipeline, one of the kernel and what its check said, and the keys of two functions
-    check([first hasPrefix:@"2 draws, 1 dispatches"] && [first isEqual:again] && good.count == (late() ? 5 : 6) && [filesIn(folder(0)) isEqual:good],
+    // one of the pipeline, one of the keyed pipeline and one with the words that count of its contents, one of the kernel and what its check said, and the keys of two functions
+    check([first hasPrefix:@"2 draws, 1 dispatches"] && [first isEqual:again] && good.count == (late() ? 6 : 7) && [filesIn(folder(0)) isEqual:good],
           [NSString stringWithFormat:@"%lu files of kept programs are made by one process and used by the next", (unsigned long)good.count]);
-    if (good.count != 5) {
+    if (good.count < 5) {
         return;
     }
     enum { kRuns = 128 };
@@ -8042,7 +8052,7 @@ static void checkKeptFiles(void)
                 case 0: bytes.length = nextOf(&seed) % bytes.length; break;                               // cut
                 case 1: bytes.length -= 1 + nextOf(&seed) % 8; break;
                 case 2: [bytes appendBytes:&seed length:1 + nextOf(&seed) % 4]; break;                     // longer
-                case 3: [bytes setData:good[names[(nextOf(&seed) % 4 + 1 + [names indexOfObject:name]) % 5]]]; break; // another's
+                case 3: [bytes setData:good[names[(nextOf(&seed) % (names.count - 1) + 1 + [names indexOfObject:name]) % names.count]]]; break; // another's
                 case 4: {                                                                                  // a part lost
                     const NSUInteger from = nextOf(&seed) % bytes.length;
                     memset((uint8_t *)bytes.mutableBytes + from, 0, MIN(bytes.length - from, 64));
@@ -11370,7 +11380,7 @@ static void kextsErrors(void)
         MTLCommandBufferError program;
         const char *what;
     } errors[] = {
-        {kIOReturnOffline, MTLCommandBufferErrorDeviceRemoved, "a GPU that does not come back from a reset"},
+        {kIOReturnOffline, MTLCommandBufferErrorInternal, "a GPU that has not come back from a reset yet"}, // not MTLCommandBufferErrorDeviceRemoved, as it is tried again
         {kIOReturnNoMemory, MTLCommandBufferErrorOutOfMemory, "no page table"},
         {kIOReturnVMError, MTLCommandBufferErrorPageFault, "a bad address"},
         {kIOReturnTimeout, MTLCommandBufferErrorTimeout, "a job that takes too long"},
@@ -12414,14 +12424,21 @@ static void checkSurfacesStay(void)
             }
             const double took = CFAbsoluteTimeGetCurrent() - began;
             check(took > .9 && took < 6 && CFGetRetainCount(one) == had, [NSString stringWithFormat:@"what nobody takes is let go of after %.1f s", took]);
+            // (mostSurfaceBytes() in BroadcomV3D71Memory.m: a 32nd of the machine's memory, but 64 MB at least and 256 at most)
+            const NSUInteger limit = (NSUInteger)MAX(64ull << 20, MIN(256ull << 20, NSProcessInfo.processInfo.physicalMemory / 32));
             NSUInteger most = 0;
-            for (int i = 0; i < 12; i++) { // 8 MB each
+            for (NSUInteger i = 0; i < limit / (8 << 20) + 4; i++) { // 8 MB each
                 IOSurfaceRef const large = newSurface(2048, 1024);
                 paintOnce(device, queue, large, 2048, 1024);
                 CFRelease(large);
                 most = MAX(most, [[surfaces valueForKey:@"bytes"] unsignedLongValue]);
             }
-            check(most > 48 << 20 && most <= 64 << 20, [NSString stringWithFormat:@"no more than 64 MB wait: %lu MB", (unsigned long)most >> 20]);
+            check(most > limit - (16 << 20) && most <= limit, [NSString stringWithFormat:@"no more than %lu MB wait: %lu MB", (unsigned long)limit >> 20, (unsigned long)most >> 20]);
+            // and none when the kext has no more to give
+            gMostPieces = gPiecesUsed;
+            id<MTLBuffer> const wanted = [device newBufferWithLength:1 << 20 options:0];
+            gMostPieces = kPieces;
+            check(wanted != nil && [[surfaces valueForKey:@"bytes"] unsignedLongValue] == 0, @"when the kext has no more handles those that wait are given up, and a buffer gets one");
             ((void (*)(id, SEL))objc_msgSend)(surfaces, NSSelectorFromString(@"empty"));
             CFRelease(one);
             CFRelease(other);

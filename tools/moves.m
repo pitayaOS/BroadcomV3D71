@@ -197,8 +197,9 @@ static int edges(void)
         id<MTLTexture> t = [device newTextureWithDescriptor:d iosurface:s plane:0];
         const BOOL before = [[(id)t memory] mapped];
         bad += drawn(t, IOSurfaceGetBaseAddress(s), IOSurfaceGetBytesPerRow(s));
-        if (!before && [[(id)t memory] mapped]) {
-            printf("a surface that is only sampled was given to the GPU\n");
+        const BOOL filled = getenv("V3DFILL") == NULL || atoi(getenv("V3DFILL")) != 0; // the GPU copies such a surface by a pass, for which it gets an address
+        if (!before && [[(id)t memory] mapped] != filled) {
+            printf("a surface that is only sampled was %s the GPU\n", filled ? "not given to" : "given to");
             bad++;
         }
         CFRelease(s);

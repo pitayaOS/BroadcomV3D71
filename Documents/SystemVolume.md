@@ -1,19 +1,19 @@
 # The second copy of the plug-in, on the system's volume
 
-For whoever installs the driver. The driver works without this copy, except for 3D in web pages.
+For whoever installs the driver. Without this copy Safari and other programs that show web pages with WebKit draw them with the processor, and without 3D. Everything else works, and Firefox uses the GPU.
 
 ## In short
 
-3D in Safari (WebGL, WebGL 2, WebGPU) needs a second copy of the Metal plug-in in the folder where Apple's own graphics drivers are. If it is missing,
-macOS uses the first copy, and only 3D in web pages is missing.
+Safari's pages, and 3D in them (WebGL, WebGL 2, WebGPU), need a second copy of the Metal plug-in in the folder where Apple's own graphics drivers are. If it is missing,
+macOS uses the first copy, and WebKit's pages are drawn without the GPU.
 
 | | First copy | Second copy |
 |---|---|---|
 | Place | `/Library/GPUBundles/BroadcomV3D71MTLDriver.bundle` | `/System/Library/Extensions/BroadcomV3D71MTLSystem.bundle` |
 | Volume | Data | System, which macOS mounts read-only |
-| Needed for | The desktop and all programs, if there is no second copy | 3D in Safari and in other programs that show web pages with WebKit |
+| Needed for | The desktop and all programs, if there is no second copy | Web pages in Safari and in other programs that use WebKit, and 3D in them |
 | Owner and mode | `root:wheel` | `root:wheel`, folders and programs 755, other files 644 |
-| After an update of macOS | Stays | Expected to be gone, see below |
+| After an update of macOS | Stayed when 26.7.5 was installed over itself, see below | Expected to be gone, see below |
 
 The two have the same content. **Only the name of the folder differs, and it must differ**: Metal looks in `/Library/GPUBundles` first and takes what
 has the name it looks for. With one name for both, the second copy would never be used.
@@ -61,7 +61,7 @@ ditto BroadcomV3D71MTLDriver.bundle "$V/System/Library/Extensions/BroadcomV3D71M
 sync; diskutil unmount "$V"
 ```
 
-If that volume is mounted without owners, the files belong to nobody. Make them `root:wheel`, as in way B.
+If that volume is mounted without owners, the files belong to nobody. Make them `root:wheel`, as in way B. The copy needs the flag `restricted`, too, as explained there.
 
 **B. On the running macOS**, as root:
 
@@ -70,8 +70,13 @@ mount -uw /
 ditto /Library/GPUBundles/BroadcomV3D71MTLDriver.bundle /System/Library/Extensions/BroadcomV3D71MTLSystem.bundle
 chown -R root:wheel /System/Library/Extensions/BroadcomV3D71MTLSystem.bundle
 chmod -R u=rwX,go=rX /System/Library/Extensions/BroadcomV3D71MTLSystem.bundle
+chflags -R restricted /System/Library/Extensions/BroadcomV3D71MTLSystem.bundle
 sync
 ```
+
+The flag `restricted` is for a system whose System Integrity Protection does not let everybody write to its files: macOS loads a graphics driver there only from a folder that is
+protected. The copy in `/Library/GPUBundles` needs it, too: `chflags -R restricted /Library/GPUBundles/BroadcomV3D71MTLDriver.bundle`. The flag can be set and taken away only while
+that protection is off. Set it on the second copy before you restart: the kernel extension looks only whether that copy is there, and if macOS then does not load it, no program has a GPU.
 
 Then restart: the kernel extension looks only once, at the start. **Until that restart the system's volume stays writable.** `mount -ur /` does not make it
 read-only again; it ends with "volume could not be mounted: Invalid argument". So do nothing else in between. After the restart, `mount | head -1` should say
@@ -90,6 +95,7 @@ As root:
 
 ```sh
 mount -uw /
+chflags -R norestricted /System/Library/Extensions/BroadcomV3D71MTLSystem.bundle
 rm -rf /System/Library/Extensions/BroadcomV3D71MTLSystem.bundle
 sync
 ```
@@ -98,5 +104,5 @@ Then restart at once; the first copy is used again. Until the restart, programs 
 
 ## Updates of macOS
 
-Do not update macOS on the Pi: whether the driver works afterwards is not known. An update is expected to replace the system's volume, so that the second copy is gone, while `/Library` stays. The kernel
-extension then finds no second copy and keeps the first name: the desktop should come up, and 3D in web pages is missing until the copy is put back.
+An update is expected to replace the system's volume, so that the second copy is gone. The first copy in `/Library/GPUBundles` stayed when macOS 26.7.5 was installed over itself. If it is gone after another update, the processor draws the desktop, slowly. Install the
+plug-in again after an update, both copies from one build, and restart. With a version of macOS that [Limits.md](Limits.md#macos) does not name it is not known whether the driver works.

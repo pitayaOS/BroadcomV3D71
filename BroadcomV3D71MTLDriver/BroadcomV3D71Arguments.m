@@ -191,10 +191,8 @@ static int leastOf(uint8_t type)
     switch (type) {
     case 1: case 3: case 5: case 11: case 13: case 15: case 35: case 37: // R8, RG8, RGBA8, R16, RG16, RGBA16 with a sign; EAC of 11 bits with one
         return -1;
-    case 16: case 17: case 18: case 19: case 20: // halves, and small floats
-        return 1;
     default:
-        return 0;
+        return BroadcomV3D71IsSmallFloat(type) ? 1 : 0;
     }
 }
 
@@ -254,9 +252,35 @@ static void otherwise(const struct v3dc_textures *named, const struct BroadcomV3
     }
 }
 
-void BroadcomV3D71MixingOf(const struct v3dc_textures *named, const struct BroadcomV3D71Textures *textures, uint32_t unmixed, struct v3dc_mixing *mixing)
+/// The textures `halves` that meet a sampler with two linear filters, as `mixing` has them
+static void placed(const struct v3dc_textures *named, const struct BroadcomV3D71Textures *textures, uint32_t halves, struct v3dc_mixing *mixing)
+{
+    enum { kBoth = V3DC_MAG_MIXES | V3DC_MIN_MIXES };
+    for (uint32_t left = halves & named->textures; left != 0; left &= left - 1) {
+        const uint32_t number = (uint32_t)__builtin_ctz(left), bit = 1u << number;
+        for (uint32_t met = named->met[number]; met != 0; met &= met - 1) {
+            const uint32_t sampler = (uint32_t)__builtin_ctz(met);
+            uint32_t filters = 0;
+            if (sampler < V3DC_SAMPLERS && textures->samplers[sampler] != nil) {
+                const struct BroadcomV3D71Sampling *const sampling = textures->samplers[sampler].sampling;
+                filters = sampling->way == V3DC_WAY_MIX ? filtersOf(sampling) : 0;
+                mixing->filters[sampler / 8] |= (filters & kBoth) == kBoth ? filters << 4 * (sampler % 8) : 0;
+            } else if (sampler >= V3DC_SAMPLERS && sampler - V3DC_SAMPLERS < named->own_sampler_count) {
+                const struct BroadcomV3D71Sampling sampling = BroadcomV3D71SamplingOfBits(named->own_samplers[sampler - V3DC_SAMPLERS], 0);
+                filters = sampling.way == V3DC_WAY_MIX ? filtersOf(&sampling) : 0;
+            }
+            if ((filters & kBoth) == kBoth) {
+                mixing->textures |= bit;
+                mixing->unit |= bit;
+            }
+        }
+    }
+}
+
+void BroadcomV3D71MixingOf(const struct v3dc_textures *named, const struct BroadcomV3D71Textures *textures, uint32_t unmixed, uint32_t halves, struct v3dc_mixing *mixing)
 {
     *mixing = (struct v3dc_mixing){0};
+    placed(named, textures, halves & ~unmixed, mixing);
     if (BroadcomV3D71MixesOtherwise(named, textures)) {
         otherwise(named, textures, unmixed, mixing);
     }
@@ -275,6 +299,29 @@ void BroadcomV3D71MixingOf(const struct v3dc_textures *named, const struct Broad
             mixing->textures |= filters != 0 ? 1u << number : 0;
         }
     }
+}
+
+float BroadcomV3D71StepOf(id<MTLTexture> texture, uint32_t axis)
+{
+    const NSUInteger side = texture == nil ? 0 : axis == 0 ? texture.width : axis == 1 ? texture.height : texture.depth;
+    return side != 0 ? 1.0f / (512 * (float)side) : 0;
+}
+
+float BroadcomV3D71HandedStepOf(const struct v3dc_textures *named, const struct BroadcomV3D71Textures *textures, uint32_t buffer, uint32_t value, BOOL mixed)
+{
+    enum { kBoth = V3DC_MAG_MIXES | V3DC_MIN_MIXES };
+    const uint32_t sampler = value >> 8;
+    struct BroadcomV3D71Sampling sampling;
+    if (!mixed) {
+        return 0;
+    } else if (sampler < V3DC_SAMPLERS && textures->samplers[sampler] != nil) {
+        sampling = *textures->samplers[sampler].sampling;
+    } else if (sampler >= V3DC_SAMPLERS && sampler - V3DC_SAMPLERS < named->own_sampler_count) {
+        sampling = BroadcomV3D71SamplingOfBits(named->own_samplers[sampler - V3DC_SAMPLERS], 0);
+    } else {
+        return 0;
+    }
+    return sampling.way != V3DC_WAY_MIX || (filtersOf(&sampling) & kBoth) != kBoth ? 0 : sampling.pixels ? 1.0f / 512 : BroadcomV3D71StepOf(textures->textures[buffer], value & 255);
 }
 
 float BroadcomV3D71LevelOf(const struct BroadcomV3D71Textures *textures, uint32_t sampler, uint32_t which)
@@ -354,9 +401,11 @@ BroadcomV3D71Memory *BroadcomV3D71SampledAs(BroadcomV3D71Texture *texture, const
 NSString *BroadcomV3D71WhyNotSampled(BroadcomV3D71Texture *texture)
 {
     struct BroadcomV3D71Sampled sampled;
+    const BOOL lacked = BroadcomV3D71CopyLacksMemory(); // when the draw asked: by now somebody may have given some back
     const BOOL can = [(id)texture isKindOfClass:[BroadcomV3D71Texture class]] && [texture sampled:&sampled] != nil;
     return [NSString stringWithFormat:@"%@: type %lu, format %lu, %lu x %lu, %lu samples, %lu levels",
-                                      can ? @", which is of another kind than the function takes"
+                                      can && lacked ? @", and there was no memory for what is sampled of it"
+                                          : can ? @", which is of another kind than the function takes"
                                           : texture.sampleCount > 1 && BroadcomV3D71IsExtended(texture.pixelFormat) ? @", whose single samples no function can read in this format for wide colour (resolved they can be)"
                                           : BroadcomV3D71CopyLacksMemory() ? @", and there is no memory for what is sampled of it" : @", of a kind that is not written",
                                       (unsigned long)texture.textureType, (unsigned long)texture.pixelFormat, (unsigned long)texture.width,

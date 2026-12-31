@@ -38,6 +38,7 @@ class Job:
         first = [int(word, 16) for word in text[0].split()]
         memory = lists.Memory([(int(line.split()[0][1:], 16), bytes.fromhex("".join(line.split()[1:]))) for line in text if line.startswith("@")])
         self.groups, self.size, self.twice, loads = {}, (0, 0), False, ()
+        self.looks = any(line.startswith("skips ") for line in text)  # the kext is asked for tiles with nothing in them
         self.tiles, self.group, self.width, self.height = (1, 1), (1, 1), 0, 0
         for name, data in commands(memory, first[2], first[3]):
             if name == "TILE_RENDERING_MODE_CFG_COMMON":
@@ -90,10 +91,10 @@ def desk(folder):
 def check(folder, said):
     """What each case has to load: the last word of its line in `tools/loads.m --list`"""
     wanted = dict(row.split() for row in open(said))
-    wrong = seen = 0
+    wrong = seen = asked = 0
     for row in open(folder + "/said.txt"):
         words = row.split()
-        if len(words) != 4 or words[0] != "case":
+        if len(words) != 5 or words[0] != "case":
             continue
         name, first, end = words[1], int(words[2]), int(words[3])
         seen += 1
@@ -109,9 +110,15 @@ def check(folder, said):
             got = "no" if not any(loaded) else "all" if all(loaded) else "some"
             says.append(f"loads {got}{' of attachment ' + which if which else ''}: {sum(map(bool, loaded))} of {len(loaded)} groups of tiles{', and should ' + want if want and got != want else ''}")
             bad |= bool(want) and got != want
+            # all pixels are drawn: none of its tiles is empty, and which groups are drawn has to be known without the kext
+            if want == "no" and which == "" and (job.looks or words[4] != "knows"):
+                bad = True
+                says.append("the kext looks for empty tiles, of which there are none" if job.looks else "nobody knows which groups were drawn")
+        asked += job.looks
         wrong += bad
         print(f"{name}: {'FAILED: ' if bad else ''}{'; '.join(says)}{', and draws some twice' if job.twice else ''}")
-    print(f"loads: {seen - wrong} of {seen} load what they have to")
+    print(f"loads: {seen - wrong} of {seen} load what they have to; of {asked} the kext is asked for empty tiles{'' if asked else ': FAILED: of none'}")
+    wrong += not asked
     return wrong
 
 

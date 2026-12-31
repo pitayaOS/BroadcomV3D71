@@ -3,8 +3,8 @@
 
 /* known.c: Core Animation's general function is 30,000 instructions of NIR, and what is left of it for the contents of one draw some
  * hundreds. Copying all of it, only to throw nearly all of it away, would be three quarters of the time of such a pipeline. So
- * here the kept shader is walked once, from the top, along the ways that the contents leave open; then what is needed is found from the
- * end back; and only that is copied. */
+ * here the kept shader is walked from the top, along the ways that the contents leave open; then what is needed is found from the
+ * end back, and with it which words of the contents count; both once more with these words alone (once_more()); and only what is left is copied. */
 #include <stdlib.h>
 #include <string.h>
 #include "compiler/nir/nir_builder.h"
@@ -38,12 +38,26 @@ known_word(const struct v3dc_known *piece, uint64_t bit, uint64_t offset, struct
 	return word;
 }
 
+/* Whether the word at that byte of a piece is among those that count. (Words after the last bit always are) */
+static bool
+counts(const struct v3dc_used *used, const struct v3dc_known *piece, uint64_t bit, uint64_t offset)
+{
+	const uint64_t byte = offset - piece->offset;
+	for (uint64_t k = bit + byte / 4; k <= bit + (byte + 3) / 4 && k < 32 * V3DC_USED_WORDS; k++) {
+		if ((used->words[k / 32] & 1u << k % 32) == 0)
+			return false;
+	}
+	return true;
+}
+
 /* What is found out of one of the kept shader's values */
 struct found {
 	nir_const_value *number;        /* what it is, if that is a number */
 	nir_def *same;                  /* a phi of which one way is left: that way's value */
 	uint8_t round;                  /* the round of specialise() that would find the number: see decided() */
-	bool early;                     /* a phi that is a number before the branch it comes after */
+	bool early : 1;                 /* a phi that is a number before the branch it comes after */
+	bool wanted : 1;                /* the first time it was needed or asked: see once_more() */
+	nir_component_mask_t sure;      /* the parts of `number` that are known. The others are 0 there, and mean nothing */
 	nir_component_mask_t needed;    /* by what is copied */
 	nir_component_mask_t asked;     /* by a number that is needed or that decided a branch */
 };
@@ -53,6 +67,7 @@ struct copying {
 	const struct v3dc_options *options;
 	bool fragment, failed;
 	struct v3dc_used *used;
+	const struct v3dc_used *counted; /* or NULL: of the contents these words alone are known. See once_more() */
 	void *memory;
 	struct found *found;            /* by the values' numbers */
 	bool *reached;                  /* by the blocks' numbers */
@@ -75,6 +90,14 @@ static nir_const_value *
 number_of(struct copying *c, const nir_src *src)
 {
 	return c->found[behind(c, src->ssa)->index].number;
+}
+
+/* The same of a value with one part: a condition, a buffer's number, a place */
+static nir_const_value *
+one_of(struct copying *c, const nir_src *src)
+{
+	const struct found *f = &c->found[behind(c, src->ssa)->index];
+	return (f->sure & 1) != 0 ? f->number : NULL;
 }
 
 /* ---- from the top: which ways are open, and what is a number ---- */
@@ -100,9 +123,18 @@ work_out(struct copying *c, nir_alu_instr *alu)
 	nir_const_value numbers[NIR_ALU_MAX_INPUTS][NIR_MAX_VEC_COMPONENTS], *inputs[NIR_ALU_MAX_INPUTS];
 	uint8_t round = 0;
 	unsigned bits = nir_alu_type_get_type_size(info->output_type) == 0 ? alu->def.bit_size : 0;
+	nir_component_mask_t sure = nir_component_mask(alu->def.num_components);
 	for (unsigned i = 0; i < info->num_inputs; i++) {
 		const nir_const_value *number = number_of(c, &alu->src[i].src);
 		if (number == NULL)
+			return;
+		/* a part of the result is known if all is that it is made of (as ask_inputs() has it: with a size of its own an input counts as a whole) */
+		const nir_component_mask_t known = c->found[behind(c, alu->src[i].src.ssa)->index].sure;
+		for (unsigned k = 0; k < nir_ssa_alu_instr_src_components(alu, i); k++) {
+			if ((known & 1u << alu->src[i].swizzle[k]) == 0)
+				sure &= info->input_sizes[i] != 0 ? 0 : ~(1u << k);
+		}
+		if (sure == 0)
 			return;
 		if (bits == 0 && nir_alu_type_get_type_size(info->input_types[i]) == 0)
 			bits = alu->src[i].src.ssa->bit_size;
@@ -115,6 +147,7 @@ work_out(struct copying *c, nir_alu_instr *alu)
 	nir_eval_const_opcode(alu->op, result, NULL, alu->def.num_components, bits == 0 ? 32 : bits, inputs,
 			      c->kept->info.float_controls_execution_mode);
 	c->found[alu->def.index].number = result;
+	c->found[alu->def.index].sure = sure;
 	c->found[alu->def.index].round = round;
 }
 
@@ -124,7 +157,7 @@ known_load(struct copying *c, nir_intrinsic_instr *load, uint64_t *offset, uint6
 {
 	if (load->intrinsic != nir_intrinsic_load_ubo || load->def.bit_size != 32)
 		return NULL;
-	const nir_const_value *buffer = number_of(c, &load->src[0]), *at = number_of(c, &load->src[1]);
+	const nir_const_value *buffer = one_of(c, &load->src[0]), *at = one_of(c, &load->src[1]);
 	if (buffer == NULL || at == NULL)
 		return NULL;
 	*offset = nir_const_value_as_uint(at[0], nir_src_bit_size(load->src[1]));
@@ -164,6 +197,7 @@ nothing_there(struct copying *c, nir_phi_instr *phi)
 	} else if (nir_def_instr(value)->type == nir_instr_type_load_const) {
 		f->same = NULL;
 		f->number = nir_def_as_load_const(value)->value;
+		f->sure = nir_component_mask(value->num_components);
 		f->round = 1;
 		f->early = true;
 	} else {
@@ -174,9 +208,13 @@ nothing_there(struct copying *c, nir_phi_instr *phi)
 static void
 look_at(struct copying *c, nir_instr *instr, unsigned under, uint8_t round)
 {
+	const nir_def *def = nir_instr_def(instr);
+	if (c->counted != NULL && def != NULL && instr->type != nir_instr_type_phi && !c->found[def->index].wanted)
+		return;                         /* nobody asked for it the first time. (Not to know a number is never wrong; and one phi may stand behind another) */
 	switch (instr->type) {
 	case nir_instr_type_load_const:
 		c->found[nir_instr_as_load_const(instr)->def.index].number = nir_instr_as_load_const(instr)->value;
+		c->found[nir_instr_as_load_const(instr)->def.index].sure = nir_component_mask(nir_instr_as_load_const(instr)->def.num_components);
 		break;
 	case nir_instr_type_alu:
 		work_out(c, nir_instr_as_alu(instr));
@@ -188,10 +226,24 @@ look_at(struct copying *c, nir_instr *instr, unsigned under, uint8_t round)
 		const struct v3dc_known *piece = under == 0 ? known_load(c, load, &offset, &bit) : NULL;
 		if (piece == NULL)
 			break;
-		nir_const_value *numbers = rzalloc_array(c->memory, nir_const_value, NIR_MAX_VEC_COMPONENTS);
+		/* (nor is any of it, if one of its words is not to be known: specialise() takes it apart) */
+		bool moves = false;
 		for (unsigned k = 0; k < load->def.num_components; k++)
+			moves |= known_moves(c->options, c->fragment, piece, bit, offset + 4 * k);
+		if (moves)
+			break;
+		nir_const_value *numbers = rzalloc_array(c->memory, nir_const_value, NIR_MAX_VEC_COMPONENTS);
+		nir_component_mask_t sure = 0;
+		for (unsigned k = 0; k < load->def.num_components; k++) {
+			if (c->counted != NULL && !counts(c->counted, piece, bit, offset + 4 * k))
+				continue;
 			memcpy(&numbers[k].u32, (const uint8_t *)piece->bytes + (offset - piece->offset) + 4 * k, 4);
+			sure |= 1u << k;
+		}
+		if (sure == 0)
+			break;
 		c->found[load->def.index].number = numbers;
+		c->found[load->def.index].sure = sure;
 		c->found[load->def.index].round = MAX2(round + 1, MAX2(round_of(c, &load->src[0]), round_of(c, &load->src[1])));
 		break;
 	}
@@ -241,7 +293,7 @@ walk(struct copying *c, struct exec_list *list, unsigned under, uint8_t round)
 		}
 		case nir_cf_node_if: {
 			nir_if *branch = nir_cf_node_as_if(node);
-			const nir_const_value *known = number_of(c, &branch->condition);
+			const nir_const_value *known = one_of(c, &branch->condition);
 			if (known != NULL) {
 				if (walk(c, known[0].b ? &branch->then_list : &branch->else_list, under, MAX2(round, decided(c, branch))))
 					return true;
@@ -317,6 +369,8 @@ follow(struct copying *c, nir_def *def)
 	const struct found f = c->found[def->index];
 	nir_instr *instr = nir_def_instr(def);
 	if (f.number != NULL) {
+		/* (half a number is none: with all words known there is no such, and else a word that is needed has been forgotten) */
+		c->failed |= ((f.needed | f.asked) & ~f.sure) != 0;
 		/* a number, which itself is all that is copied; but it depends on what it was worked out from */
 		if (instr->type == nir_instr_type_alu) {
 			ask_inputs(c, nir_instr_as_alu(instr), f.needed | f.asked, false);
@@ -366,7 +420,7 @@ begin_with(struct copying *c, struct exec_list *list)
 			}
 		} else if (node->type == nir_cf_node_if) {
 			nir_if *branch = nir_cf_node_as_if(node);
-			const nir_const_value *known = number_of(c, &branch->condition);
+			const nir_const_value *known = one_of(c, &branch->condition);
 			ask(c, branch->condition.ssa, 1, known == NULL);
 			if (known == NULL || known[0].b)
 				begin_with(c, &branch->then_list);
@@ -445,7 +499,7 @@ copy_list(struct copying *c, struct exec_list *list)
 				c->b.cursor = nir_after_block(c->ends[block->index]);
 		} else if (node->type == nir_cf_node_if) {
 			nir_if *branch = nir_cf_node_as_if(node);
-			const nir_const_value *known = number_of(c, &branch->condition);
+			const nir_const_value *known = one_of(c, &branch->condition);
 			if (known != NULL) {
 				nir_foreach_phi(phi, nir_cf_node_as_block(nir_cf_node_next(node))) {
 					if (c->found[phi->def.index].early)
@@ -511,6 +565,31 @@ known_prepare(nir_shader *kept)
 	nir_metadata_require(impl, nir_metadata_block_index);
 }
 
+/* What is open, what is a number, and what is needed of that */
+static void
+find_out(struct copying *c, nir_function_impl *impl)
+{
+	walk(c, &impl->body, 0, 0);
+	if (c->failed)
+		return;
+	begin_with(c, &impl->body);
+	while (util_dynarray_num_elements(&c->waiting, nir_def *) != 0)
+		follow(c, util_dynarray_pop(&c->waiting, nir_def *));
+}
+
+/* The same a second time, and now nothing of the contents is known but the words that were found to count. What is copied is made of this. Whoever keeps the program for all contents with the
+ * same words there relies on its being made of no others, and so it cannot be otherwise: a word that the marks have forgotten is not known here, and what hangs on it the program reads out
+ * of the buffer and decides itself, as with any number that nobody knows beforehand. (It costs little: only what was asked for the first time is worked out again.) */
+static void
+once_more(struct copying *c, nir_function_impl *impl, const struct v3dc_used *counted)
+{
+	for (unsigned k = 0; k < impl->ssa_alloc + 1; k++)
+		c->found[k] = (struct found){ .wanted = (c->found[k].needed | c->found[k].asked) != 0 };
+	memset(c->reached, 0, (impl->num_blocks + 1) * sizeof(*c->reached));
+	c->counted = counted;
+	find_out(c, impl);
+}
+
 nir_shader *
 known_copy(nir_shader *kept, const struct v3dc_options *options, bool fragment, struct v3dc_used *used)
 {
@@ -529,11 +608,11 @@ known_copy(nir_shader *kept, const struct v3dc_options *options, bool fragment, 
 		ralloc_free(c.memory);
 		return NULL;
 	}
-	walk(&c, &impl->body, 0, 0);
+	find_out(&c, impl);
+	const struct v3dc_used counted = taken;
+	if (!c.failed)
+		once_more(&c, impl, &counted);
 	if (!c.failed) {
-		begin_with(&c, &impl->body);
-		while (util_dynarray_num_elements(&c.waiting, nir_def *) != 0)
-			follow(&c, util_dynarray_pop(&c.waiting, nir_def *));
 		begin_copy(&c);
 		copy_list(&c, &impl->body);
 		util_dynarray_foreach(&c.phis, nir_phi_instr *, phi) {

@@ -47,13 +47,18 @@ read_file(const char *path, size_t *bytes)
 }
 
 /* WIDE=<textures>, a bit for each: those are of 32-bit floats. MIXES=<filters>, four bits for each sampler from the lowest on, as v3dc_filters() has them
- * (0xb: linear in all three): the program mixes their pixels for these samplers, and is larger for it */
+ * (0xb: linear in all three): the program mixes their pixels for these samplers, and is larger for it. PLACES=<textures>: of these the texture unit mixes them, from places that the
+ * program puts to the nearest 1/256 of a pixel; the function's own samplers say themselves what they are, others MIXES does */
 static uint32_t
 wide_and_mixed(struct v3dc_mixing *mixing)
 {
 	const uint32_t wide = getenv("WIDE") != NULL ? (uint32_t)strtoul(getenv("WIDE"), NULL, 0) : 0;
 	if (getenv("MIXES") != NULL)
 		*mixing = (struct v3dc_mixing){ .textures = wide, .filters = { (uint32_t)strtoul(getenv("MIXES"), NULL, 0) } };
+	if (getenv("PLACES") != NULL) {
+		mixing->unit = (uint32_t)strtoul(getenv("PLACES"), NULL, 0) & ~wide;
+		mixing->textures |= mixing->unit;
+	}
 	return wide;
 }
 

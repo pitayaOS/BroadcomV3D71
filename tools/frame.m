@@ -33,6 +33,8 @@ static NSString *const kSource = @"#include <metal_stdlib>\n using namespace met
     "struct In { float4 box; float4 colour; float depth; };\n" // left, top, right, bottom as parts of the viewport
     "static V corner(uint id, constant In &in) { float2 p = float2(id & 1, id >> 1), q = mix(in.box.xy, in.box.zw, p); return {float4(q.x * 2 - 1, 1 - q.y * 2, in.depth, 1), in.colour, p, 9}; }\n"
     "vertex V v_box(uint id [[vertex_id]], constant In &in [[buffer(0)]]) { return corner(id, in); }\n"
+    "struct Gap { float2 from, nobody, to; };\n" // of whose words a program that reads one after the other loads some into nowhere
+    "vertex V v_gap(uint id [[vertex_id]], constant Gap &g [[buffer(0)]]) { float2 p = float2(id & 1, id >> 1), q = g.from + (g.to - g.from) * p; return {float4(q.x * 2 - 1, 1 - q.y * 2, 0.5, 1), float4(0.9, 0.3, 0.1, 1), p, 9}; }\n"
     "struct Layered { V v; uint layer [[render_target_array_index]]; };\n"
     "vertex Layered v_layer(uint id [[vertex_id]], uint n [[instance_id]], constant In &in [[buffer(0)]]) { return {corner(id, in), n}; }\n"
     "struct Porter { V v; uint port [[viewport_array_index]]; };\n"
@@ -505,6 +507,11 @@ int main(int argc, char **argv)
             box(e, 0, 0, 0.5f, 0.4f, 0.3f, 0.9f, 0.1f, 1); // it covers a tile, or the other is not looked at
             [e setRenderPipelineState:over];
             box(e, 0.2f, 0.1f, 0.7f, 0.6f, 0.3f, 0.1f, 0.9f, 0.5f);
+        });
+        one(@"by-vertices-gap", @"128x64", state(@"v_gap", @"f_flat", (struct How){0}), ^(id<MTLRenderCommandEncoder> e) { // (Core Animation clears a strip in its second colour with such a function)
+            const float gap[6] = {0, 0, 0.1f, 0.1f, 100.0f / W, 60.0f / H}; // (who does not pass over the gap finds a smaller strip)
+            [e setVertexBytes:gap length:sizeof(gap) atIndex:0];
+            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         });
         one(@"by-vertices-unknown", @"330x200", flat, ^(id<MTLRenderCommandEncoder> e) { // nobody follows a draw of two instances
             box(e, 0, 0, 0.5f, 0.3f, 0.3f, 0.9f, 0.1f, 1);

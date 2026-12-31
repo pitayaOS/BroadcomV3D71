@@ -1,7 +1,7 @@
 // Copyright 2026 Alex Garcia
 // SPDX-License-Identifier: Apache-2.0
 
-/* mixing.c: samples of 32-bit floats with a linear sampler, and of any format with a sampler that the texture unit has nothing for.
+/* mixing.c: samples of 32-bit floats with a linear sampler, and of any format with a sampler that the texture unit has nothing for; and where between two pixels the unit's own are.
  *
  * V3D's texture unit mixes the pixels around a place for formats of up to 16 bits a channel. Of a texture of 32-bit floats it gives one of
  * them, and no error. A program for such a texture does here what the unit does for others: it finds the level, the pixels around the place
@@ -26,7 +26,12 @@
  * - The bicubic filter. There an M4 is what is followed: Catmull and Rom's curve through 4 by 4 pixels, places in 1/256 as above, if one of the two
  *   filters is bicubic, for smaller pictures and larger. Of two levels it takes the lower one. It keeps formats that go from 0 to 1, or from -1 to 1,
  *   within that. Of 32-bit floats, of one or three dimensions and of cubes it is a linear filter. (Not followed: it does not mirror
- *   for this filter. There a place outside is what the sampler says.) */
+ *   for this filter. There a place outside is what the sampler says.)
+ *
+ * And of the unit's own samples one thing. It counts a place in 1/256 of a pixel too, but it cuts, where an Apple GPU takes the nearest. So a place that is meant to be the middle of a pixel
+ * and is a hair before it has 1/256 of the pixel beside it in its mix. With 8 bits nobody sees that. But a 16-bit float may be an infinity, or 65,504. RenderBox, which draws the icons of
+ * macOS 26, keeps its lookups in its part of a large texture by a least place of 238.49998, the next float below the middle of pixel 238; pixel 237 is of a part that is emptied later, and
+ * has what was in that memory before: a column of infinities, which its blur made a strip of a seventh of the icon. place_nearest() adds 1/512 of a pixel before the unit cuts. */
 #include "compiler/nir/nir_builder.h"
 #include "util/half_float.h"
 #include "mixing.h"
@@ -338,6 +343,41 @@ mix_cube(nir_builder *b, enum v3dc_way way, const nir_tex_instr *tex, nir_def *p
 	return sum;
 }
 
+/* To the nearest 1/256 of a pixel: 1/512 more, of which the unit cuts what is over. On each axis whose place is a number of the function's, so not on a cube's, whose place is a direction. The
+ * 1/512 is of level 0's pixels, whichever level is looked at. On a smaller level it is less of a pixel there, and still far more than what a float is beside the middle; more of one than 1/512
+ * would be wrong on the larger of two levels: the middle itself would have the next pixel in it. The nearest pixel without a mix is exact on both GPUs, and a sampler that has it for one of
+ * its two filters stays as it is, as nobody knows here which of them it will be. */
+static bool
+place_nearest(nir_builder *b, const struct mixer *m, nir_tex_instr *tex)
+{
+	const unsigned filters = filters_of(m, tex->sampler_index), both = V3DC_MAG_MIXES | V3DC_MIN_MIXES;
+	const int at = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+	if (at < 0 || (filters & both) != both || tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE || nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) >= 0)
+		return false;
+	b->cursor = nir_before_instr(&tex->instr);
+	nir_def *const place = tex->src[at].src.ssa, *parts[4];
+	const bool pixels = filters >> 2 == V3DC_IN_PIXELS >> 2;
+	const unsigned axes = tex->coord_components - tex->is_array;
+	for (unsigned k = 0; k < tex->coord_components; k++) {
+		parts[k] = nir_channel(b, place, k);
+		if (k < axes)
+			parts[k] = nir_fadd(b, parts[k], pixels ? nir_imm_float(b, 1.0f / 512)
+				: nir_load_uniform(b, 1, 32, nir_imm_int(b, 0), .base = 4 * (AIR_STEP_WORD + 3 * (int)tex->texture_index + (int)k), .range = 4, .dest_type = nir_type_float32));
+	}
+	nir_src_rewrite(&tex->src[at].src, nir_vec(b, parts, tex->coord_components));
+	return true;
+}
+
+bool
+is_step(nir_scalar s)
+{
+	s = nir_scalar_chase_movs(s);
+	if (!nir_scalar_is_intrinsic(s) || nir_scalar_intrinsic_op(s) != nir_intrinsic_load_uniform)
+		return false;
+	const int word = nir_intrinsic_base(nir_def_as_intrinsic(s.def)) / 4 + (int)s.comp;
+	return word >= AIR_STEP_WORD && word < AIR_STEP_WORD + 3 * AIR_TEXTURES;
+}
+
 static bool
 mix(nir_builder *b, nir_tex_instr *tex, void *data)
 {
@@ -350,7 +390,7 @@ mix(nir_builder *b, nir_tex_instr *tex, void *data)
 	const enum v3dc_way way = way_of(m, tex);
 	const bool cubic = way == V3DC_WAY_CUBIC;
 	if (way == V3DC_WAY_MIX && (m->how->unit >> tex->texture_index & 1))
-		return false;                   /* which the texture unit does */
+		return place_nearest(b, m, tex); /* the texture unit does it, from there */
 	b->cursor = nir_before_instr(&tex->instr);
 	struct smooth how = smooth_of(b, m, tex->sampler_index);
 	if (cubic)

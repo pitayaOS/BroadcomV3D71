@@ -12,8 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithMost:(NSUInteger)most NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
-/// The program for `circumstances` (the same bytes for the same circumstances), or what `make` gives. `make` is called without a lock held and once for each
-/// set; other threads that ask for the same one wait for it. Nil is an answer too, and is not asked for again.
+/// The program for `circumstances` (the same bytes for the same circumstances), or what `make` gives. `make` is called once for each set, and no lock is held then but one of this set's own;
+/// other threads that ask for the same one wait for it and lend the thread that makes it their priority. Nil is an answer too, and is not asked for again.
 /// `make` may ask for other circumstances, but not for the same ones, and must not throw.
 - (nullable id)programFor:(const void *)circumstances length:(size_t)length make:(id _Nullable (NS_NOESCAPE ^)(void))make;
 

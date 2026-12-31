@@ -69,6 +69,14 @@ enum { AIR_OTHER_LAYERS = 1, AIR_OTHER_VIEWPORTS = 2, AIR_LAYER_WORD = 16, AIR_V
        /* and, for copy_program() too, which makes V3DC_SAMPLER_LEVEL of them, three for each of the stage's samplers: the limits of its level
 	* and its bias (mixing.c) */
        AIR_LEVEL_WORD = 128,
+       /* and, for copy_program() too, which makes V3DC_TEXTURE_STEP of them, three for each of the stage's textures: 1/512 of a pixel along each axis (mixing.c) */
+       AIR_STEP_WORD = 256,
+       /* and, for copy_program() too, which makes V3DC_HANDED_STEP of them, of a vertex function: the same for a texture of the fragment function, as a sampler of that function's looks at it:
+	* (sampler * 32 + texture) * 4 + axis (carried.c) */
+       AIR_HANDED_WORD = 4096, AIR_HANDED_END = 8192,
+       /* and, for copy_program() too, which makes V3DC_KNOWN_WORD of them: a word of the known contents that the program is not made for, by its bit in v3dc_used; and the same with the other sign,
+	* from AIR_KNOWN_MINUS on (moving.c) */
+       AIR_KNOWN_WORD = 1024, AIR_KNOWN_MINUS = AIR_KNOWN_WORD + 256, AIR_KNOWN_END = AIR_KNOWN_MINUS + 256,
        /* and, for copy_program() too, four for each texture that a kernel writes as rows (V3DC_IMAGE_ROWS): their address, the bytes of one, and the
 	* texture's width and height; and behind them all V3DC_NOWHERE */
        AIR_ROWS_WORD = 512, AIR_NOWHERE_WORD = AIR_ROWS_WORD + 4 * 32,

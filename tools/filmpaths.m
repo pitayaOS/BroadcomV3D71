@@ -10,9 +10,13 @@
 //
 //  In each case the buffer holds old numbers when the draw is encoded, for which there is a program after the first picture, and others from the third picture on when the job runs.
 //
+//  COVER=1: over the middle of each film lies an opaque rectangle, 2: over all of it, and the passes keep what was there. The driver leaves out what is hidden so just when it decides which program the film gets.
+//
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
+#import <dlfcn.h>
+#import <mach-o/dyld.h>
 #import <mach/mach.h>
 
 enum { kWide = 208, kHigh = 120, kPictures = 6 };
@@ -114,6 +118,45 @@ static void drawFilm(id<MTLRenderCommandEncoder> e, id<MTLRenderPipelineState> s
     [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 }
 
+static id<MTLRenderPipelineState> gCovers[2]; // [1]: for passes with a second colour
+static int gCover;
+
+static void cover(id<MTLRenderCommandEncoder> e, BOOL spare)
+{
+    if (gCover == 0) {
+        return;
+    }
+    const float x = gCover == 1 ? 0.5f : 1, corners[4][4] = {{-x, x}, {-x, -x}, {x, x}, {x, -x}};
+    [e setViewport:(MTLViewport){0, 0, kWide, kHigh, 0, 1}];
+    [e setRenderPipelineState:gCovers[spare]];
+    [e setVertexBytes:corners length:sizeof(corners) atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+}
+
+/// A pass whose picture is kept for the next: only such ones are looked at
+static void clears(id<MTLCommandBuffer> b, MTLRenderPassDescriptor *d)
+{
+    if (gCover != 0) {
+        [[b renderCommandEncoderWithDescriptor:d] endEncoding];
+        d.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    }
+}
+
+/// How many draws the plug-in left out until now, how many it drew around what covers them, and the pixels that this spared
+static void hidden(uint64_t counts[3])
+{
+    static void (*tell)(uint64_t *);
+    for (uint32_t i = 0; tell == NULL && i < _dyld_image_count(); i++) {
+        if (strstr(_dyld_get_image_name(i), "BroadcomV3D71MTLDriver") != NULL) {
+            tell = (void (*)(uint64_t *))dlsym(dlopen(_dyld_get_image_name(i), RTLD_NOLOAD | RTLD_LAZY), "BroadcomV3D71HiddenCounts");
+        }
+    }
+    memset(counts, 0, 3 * sizeof(*counts));
+    if (tell != NULL) {
+        tell(counts);
+    }
+}
+
 static const char *const kCases[] = {"kernel", "kernel-far", "before", "queue", "processor", "handler", "memory", "surface", "surface-draws", "image", "painted", "first", "first-far", "part", "part-after", "list",
                                      "list-late", "list-first", "pointed", "indirect", "loose", "gone", "twice", "offsets", "spare", "spare-late", "heap", "threads"};
 
@@ -143,11 +186,17 @@ int main(int argc, const char *argv[])
             [gPlanes[k] replaceRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0 withBytes:bytes bytesPerRow:128];
         }
         gSampler = [gDevice newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+        gCover = getenv("COVER") != NULL ? atoi(getenv("COVER")) : 0;
+        for (int k = 0; k < 2; k++) {
+            gCovers[k] = pipeline(@"corners", @"covers", MTLPixelFormatBGRA8Unorm, k != 0, NO);
+        }
         for (size_t c = 0; c < sizeof(kCases) / sizeof(kCases[0]); c++) @autoreleasepool {
             NSString *name = @(kCases[c]);
             if (argc > 3 && ![name isEqualToString:@(argv[3])]) {
                 continue;
             }
+            uint64_t were[3];
+            hidden(were);
             BOOL (^is)(NSString *) = ^BOOL(NSString *one) { return [name isEqualToString:one]; };
             const BOOL spare = [name hasPrefix:@"spare"], lists = [name hasPrefix:@"list"], parts = [name hasPrefix:@"part"], surface = [name hasPrefix:@"surface"], first = [name hasPrefix:@"first"];
             __block id<MTLRenderPipelineState> state = pipeline(@"corners", spare ? @"film_spare" : is(@"pointed") ? @"film_pointed" : @"film", MTLPixelFormatBGRA8Unorm, spare, lists);
@@ -251,6 +300,7 @@ int main(int argc, const char *argv[])
                     d.colorAttachments[1].storeAction = MTLStoreActionDontCare;
                     *(int *)small.contents = 0;
                 }
+                clears(b, d);
                 if (parts) {
                     id<MTLParallelRenderCommandEncoder> all = [b parallelRenderCommandEncoderWithDescriptor:d];
                     id<MTLRenderCommandEncoder> one = [all renderCommandEncoder], two = [all renderCommandEncoder];
@@ -266,6 +316,7 @@ int main(int argc, const char *argv[])
                         [two setViewport:(MTLViewport){20, 20, 90, 70, 0, 1}];
                         drawFilm(two, state, from);
                     }
+                    cover(two, NO);
                     [one endEncoding];
                     [two endEncoding];
                     [all endEncoding];
@@ -325,6 +376,7 @@ int main(int argc, const char *argv[])
                     } else {
                         drawFilm(e, state, to);
                     }
+                    cover(e, spare);
                     [e endEncoding];
                 }
                 if (is(@"part") || is(@"list") || is(@"twice")) { // the processor, before the commit
@@ -340,6 +392,7 @@ int main(int argc, const char *argv[])
                     [e setViewport:(MTLViewport){20, 20, 90, 70, 0, 1}];
                     *(struct Film *)from.contents = numbers(then + 1);
                     drawFilm(e, state, to);
+                    cover(e, NO);
                     [e endEncoding];
                 }
                 if (is(@"gone")) { // all that the draw was made with but its command buffer
@@ -359,8 +412,10 @@ int main(int argc, const char *argv[])
                             pass.colorAttachments[0].texture = picture;
                             pass.colorAttachments[0].loadAction = MTLLoadActionClear;
                             pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+                            clears(its, pass);
                             id<MTLRenderCommandEncoder> e = [its renderCommandEncoderWithDescriptor:pass];
                             drawFilm(e, state, mine);
+                            cover(e, NO);
                             [e endEncoding];
                             *(struct Film *)mine.contents = numbers((k * 5 + (int)t) % 7);
                             [its commit];
@@ -414,6 +469,9 @@ int main(int argc, const char *argv[])
                 printf("%s-%d %016llx%s%s\n", name.UTF8String, n, sum, b.error != nil ? " error: " : "", b.error.localizedDescription.UTF8String ?: "");
                 [pixels writeToFile:[@(argv[2]) stringByAppendingFormat:@"/%@-%d.raw", name, n] atomically:YES];
             }
+            uint64_t now[3];
+            hidden(now);
+            fprintf(stderr, "hidden %s %llu %llu\n", name.UTF8String, now[0] - were[0], now[1] - were[1]);
             fprintf(stderr, "case %s\n", name.UTF8String);
             if (pages != NULL) {
                 CFRelease(pages);

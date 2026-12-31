@@ -43,6 +43,8 @@ enum {
     kBroadcomV3D71Draw,         // takes a BroadcomV3D71Draw, gives a BroadcomV3D71DrawResult. It returns when the GPU is done.
     kBroadcomV3D71Sync,         // takes a handle and one of the two below, for memory of kBroadcomV3D71WrapMemory, all of it. Nothing
                                 // to do, and no error, for the kext's own memory.
+                                // With kBroadcomV3D71SyncsParts also two numbers, a first byte, counted from the beginning of the page in which the memory
+                                // begins, and how many: only the lines of 64 bytes in which they lie. Beyond the end of the last page: refused.
     kBroadcomV3D71Compute,      // takes a BroadcomV3D71Compute, gives a BroadcomV3D71DrawResult (failed: kBroadcomV3D71DrawDone or
                                 // kBroadcomV3D71Computing). It returns when the GPU is done.
     // The window of a number that a program draws into with OpenGL (kBroadcomV3D71Windows). WindowServer has made it; the first program that attaches
@@ -72,6 +74,7 @@ enum {
     kBroadcomV3D71Windows = 1 << 3,    // kBroadcomV3D71AttachWindow and the two after it. Also without the first bit, for tests in an emulator
     kBroadcomV3D71TakesOwnMemory = 1 << 5, // kBroadcomV3D71CreateBuffer with two numbers. Also without the first bit
     kBroadcomV3D71Moves = 1 << 6,      // kBroadcomV3D71Move. It goes away when the unit has failed once: what is asked for then is refused
+    kBroadcomV3D71SyncsParts = 1 << 8, // kBroadcomV3D71Sync with a first byte and how many. Also without the first bit
     kBroadcomV3D71LogsAll = 1 << 4,    // v3dlog=2: the kernel's log is to have what is as it should be, too. For tests: it slows all that draws
 };
 

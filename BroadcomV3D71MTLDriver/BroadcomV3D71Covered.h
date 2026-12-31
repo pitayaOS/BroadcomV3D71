@@ -32,7 +32,9 @@ struct BroadcomV3D71Reach {
     uint8_t attributes, binOwn, vertexOwn;       // how many; and which numbers the GPU gives a program itself: 1 instance, 2 base instance, 4 vertex
     uint8_t indexBytes;                          // 0: none
     bool strip, samples4;                        // else a list of triangles
+    bool lines;                                  // of its triangles only the sides are drawn, as lines, which go a little past the corners
     uint8_t covers;                              // the attachments that its pixels cover
+    bool afterReader;                            // a draw before it in its pass may read what the tile holds: so nobody sees what it covers, but the tile has to be loaded all the same
     uint16_t left, top, right, bottom;           // its window: viewport and scissor
     float port[4];                               // the viewport: x, y, width and height, which may be below zero
     uint32_t first, count, indices, indicesEnd;  // the first vertex, or the GPU's address of the first index, and past the last that there may be
@@ -43,7 +45,11 @@ struct BroadcomV3D71Reach {
 /// `bytes` of the GPU's memory at `address` as they are now, or NULL: they are nowhere to be seen
 typedef const uint8_t *(*BroadcomV3D71Look)(void *who, uint32_t address, uint32_t bytes);
 
-/// The boxes of a draw, `most` at most (2 at least): all pixels that it may reach are in them, and those with `covers` it covers. Returns how many
+/// Whether BroadcomV3D71Boxes() follows the vertices of such a draw at all, unless it finds something that it does not know: all else costs next to nothing
+bool BroadcomV3D71Follows(const struct BroadcomV3D71Reach *draw);
+
+/// The boxes of a draw, `most` at most (2 at least): all pixels that it may reach are in them, and those with `covers` it covers. Returns how many. A rectangle of two triangles reaches just the pixels
+/// whose middle it may have, so that one with its edges on whole pixels is told as what it is; of all else it is a pixel or two more on each side
 uint32_t BroadcomV3D71Boxes(const struct BroadcomV3D71Reach *draw, BroadcomV3D71Look look, void *who, struct BroadcomV3D71Box *boxes, uint32_t most);
 
 /// The vertices of a draw's triangles as its program for drawing gives them: where the GPU puts each, in 64ths of a pixel from the viewport's middle, 1 over its w, and the first numbers that it
@@ -65,6 +71,10 @@ bool BroadcomV3D71Covers(const struct BroadcomV3D71Box *boxes, uint32_t count, u
 /// reads what the tile holds (the function does, or blends or a logic operation is a part of it). Both are there to be seen in its instructions.
 enum { kBroadcomV3D71DropsSamples = 1, kBroadcomV3D71ReadsTile = 2 };
 uint8_t BroadcomV3D71PixelsOf(const uint64_t *code, uint32_t instructions);
+
+/// Whether a fragment program asks which place its pixel has in the group of 16 that the GPU shades at a time, or what others of these have (Metal's functions for SIMD groups and for squares of four):
+/// which pixels come together is the GPU's affair, and may be another if a draw goes through windows
+bool BroadcomV3D71AsksItsGroup(const uint64_t *code, uint32_t instructions);
 
 /// Which colour attachments a fragment program reads in the tile, a bit for each, as its instructions and uniforms have it, whatever is said of it: it may come out of a file. All, where that
 /// cannot be told from them.

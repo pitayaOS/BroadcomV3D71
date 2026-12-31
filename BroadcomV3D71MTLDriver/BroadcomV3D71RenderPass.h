@@ -10,8 +10,8 @@
 //  renderer's list says for each tile what is loaded, drawn and stored. The kext runs the two.
 //
 //  A pass has up to eight colour attachments, a depth and a stencil, which it clears or loads, and stores, and draws into them with
-//  pipelines whose functions the compiler takes. What is not written of the encoder says so once in the log and does nothing, and
-//  a draw that cannot be made is left out and said once.
+//  pipelines whose functions the compiler takes. What is not written of the encoder says so in the log and does nothing, and
+//  a draw that cannot be made is left out, and the log says so.
 //
 
 #import "BroadcomV3D71Device.h"
@@ -73,6 +73,8 @@ uint32_t BroadcomV3D71BytesInTile(MTLPixelFormat format);
 @property (nonatomic) NSArray *resources;
 /// Not nil: it does nothing itself, and says which job of the command buffer comes next
 @property (nonatomic) BroadcomV3D71Jump *jump;
+/// Of a block that is an event or a time sample: which of the two (enum BroadcomV3D71NotEarly). 0: anything else
+@property (nonatomic) uint8_t notEarly;
 /// The textures that the job samples (BroadcomV3D71Texture): each has its copy for the GPU written anew before the GPU runs
 @property (nonatomic) NSArray *sampled;
 /// The textures that the job stores into: their copies for sampling are made anew after it
@@ -117,6 +119,10 @@ uint32_t BroadcomV3D71BytesInTile(MTLPixelFormat format);
 - (void)tellsInto:(NSMutableArray<NSString *> *)lines names:(BroadcomV3D71ToldTextures *)names number:(unsigned)number since:(uint64_t)committed encodedSince:(uint64_t)made;
 /// What the pass draws into, for -tellsDrawnPartOf:. Not changed any more.
 @property (nonatomic) MTLRenderPassDescriptor *attachments;
+/// Of a pass: how many draws were encoded into it
+@property (readonly, nonatomic) uint32_t draws;
+/// For BroadcomV3D71Pace.h, of a pass that has not run: some of its commands go by what memory holds when it runs; and one of its buffers is the program's own memory, which the CPU caches
+@property (readonly, nonatomic) BOOL makesDrawsLate, keepsCachedMemory;
 /// `dump` without the pixels of what is sampled
 @property (readonly, nonatomic) NSString *dumpWithoutPictures;
 
@@ -147,3 +153,11 @@ NSString *BroadcomV3D71Unpacked(void);
 /// Where every job writes what it tells the GPU, for tools (V3DLISTS); NULL: nowhere
 const char *BroadcomV3D71ListsFolder(void);
 void BroadcomV3D71SamplerRecord(const struct BroadcomV3D71Sampling *sampling, uint8_t *record);
+
+/// Since the program began: draws that were left out as later ones cover them (BroadcomV3D71Hidden.h), draws that went through windows around what covers them, and pixels that needed no colour by
+/// that. (tools/hidden.m finds it by its name)
+void BroadcomV3D71HiddenCounts(uint64_t counts[3]);
+/// And textures that only such draws sample, whose old copies for sampling were not made anew for them, and the bytes of these. V3DUNSEENCOPIES=1, for tools: they are made all the same. (Found by its name too)
+void BroadcomV3D71UnseenCopies(uint64_t counts[2]);
+/// For v3dperf: all this since the last line, or nil
+NSString *BroadcomV3D71HiddenText(void);

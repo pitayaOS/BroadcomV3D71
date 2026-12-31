@@ -3,20 +3,23 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # given.sh: kept programs that come with the plug-in, so that not each user and each app in a sandbox compiles what all others have compiled
-# (folderOfGiven() in BroadcomV3D71Compiler.m). They hold for one build of the compiler: made last, and again after each new build.
+# (folderOfGiven() in BroadcomV3D71Compiler.m). They hold for one making of programs (compiler/made.txt): made last, and again after each change of the compiler. Which macOS the
+# functions were collected on does not matter as long as they are the same (BroadcomV3D71Same.h): what one version has asked for is found by another.
 #   given.sh collect <to> <from>...   what processes have asked for with the boot argument v3dasked=1, into the folder <to>. <from>: a disk image of macOS (only
 #                                     read), a folder that has it somewhere inside, or a file with what `given.sh guest` printed there (a console's log)
 #   given.sh guest                    says the command for the machine itself, which writes all that was asked for to its terminal
 #   given.sh make <folder>...         makes the programs of what was asked for with build/BroadcomV3D71MTLDriver.bundle, on this Mac, and puts them into
 #                                     build/pi/BroadcomV3D71MTLDriver.bundle in the place of those that it had. The bundle is signed again.
-#                                     GPUS="7 10": for V3D 7.1.7 and 7.1.10. BUNDLE=<bundle>: into another one of the same build
+#                                     A compiler built without its profile is refused (PROFILE=none: not).
+#                                     GPUS="7 10": for V3D 7.1.7 and 7.1.10, which get the same ones: each is there once. BUNDLE=<bundle>: into another one with the same compiler
 #   given.sh test                     all of it with functions of our own, and in a sandbox; needs no GPU
 # What was asked for has macOS's functions in it, and the programs are made from them: neither goes into git, nor does such a bundle.
 set -euo pipefail; cd "$(dirname "$0")/.."; root="$(pwd -P)"
 maker="$root/build/BroadcomV3D71MTLDriver.bundle"; tool="$root/build/given"
 
 fail() { echo "given.sh: FAILED: $*" >&2; exit 1; }
-number() { dwarfdump --uuid "$1/Contents/Frameworks/libBroadcomV3D71Compiler.dylib" 2>/dev/null | awk 'NR == 1 {print $2}'; }
+# which making of programs a bundle's compiler is, and which sources (tools/made.py)
+number() { /usr/bin/python3 -I tools/made.py read "$1/Contents/Frameworks/libBroadcomV3D71Compiler.dylib" 2>/dev/null | awk '{print $2, $4}'; }
 count() { find "$1" -type f -name "$2" | wc -l | tr -d ' '; }
 
 # from_folder <folder> <to>: each file once, whoever has it
@@ -65,13 +68,19 @@ make_programs() {
     mkdir -p build/logs; made="$(mktemp -d "$root/build/given-made.XXXXXX")"; : > "$log"
     find "$@" -type f -name '*.v3dca' -print0 | LC_ALL=C sort -z > "$made/list"
     [ -s "$made/list" ] || { rm -rf "$made"; fail "nothing was asked for in $*"; }
-    mkdir "$made/programs"
-    for patch in ${GPUS:-7 10}; do
-        env -u V3DASKED -u V3DFAILED V3DCACHE="$made/programs" nice -n 10 xargs -0 -n 500 "$tool" "$with" make "$patch" < "$made/list" >> "$log" 2>&1 \
-            || { grep -m 5 "FAILED" "$log"; rm -rf "$made"; fail "for V3D 7.1.$patch, see $log"; }
-    done
+    # For each GPU by itself. Kinds of the GPU that are one in the names (v3dc_chip() in compiler/pipeline.h) have to get the same programs, or one would find the other's: that is looked at here
     rm -rf "$into/Contents/Resources/Programs"; mkdir -p "$into/Contents/Resources/Programs"
-    find "$made/programs" -maxdepth 1 -type f -name '*.v3dc*' -exec cp {} "$into/Contents/Resources/Programs/" \;
+    for patch in ${GPUS:-7 10}; do
+        mkdir "$made/$patch"
+        # (V3DKNOWNNOW: programs that are made beside others, for numbers that move, come in one order then, and the lists of both GPUs are the same)
+        env -u V3DASKED -u V3DFAILED V3DKNOWNNOW=1 V3DCACHE="$made/$patch" nice -n 10 xargs -0 -n 500 "$tool" "$with" make "$patch" < "$made/list" >> "$log" 2>&1 \
+            || { grep -m 5 "FAILED" "$log"; rm -rf "$made"; fail "for V3D 7.1.$patch, see $log"; }
+        find "$made/$patch" -maxdepth 1 -type f -name '*.v3dc*' -print0 | while IFS= read -r -d '' file; do
+            to="$into/Contents/Resources/Programs/${file##*/}"
+            if [ ! -e "$to" ]; then cp "$file" "$to"; elif ! cmp -s "$file" "$to"; then echo "${file##*/}"; fi
+        done > "$made/others"
+        [ ! -s "$made/others" ] || { rm -rf "$into/Contents/Resources/Programs"; fail "$(wc -l < "$made/others" | tr -d ' ') programs for V3D 7.1.$patch are not those of the other GPU with the same names: v3dc_chip() has to tell the two apart"; }
+    done
     rm -rf "$made"
     chmod 755 "$into/Contents/Resources/Programs"; find "$into/Contents/Resources/Programs" -type f -exec chmod 644 {} +
     codesign --force --sign - "$into" 2> /dev/null
@@ -79,6 +88,14 @@ make_programs() {
     # who asked, and for how many (each for each GPU)
     sed -nE 's/^(made|does not compile) (.*): (pipeline|kernel|check|keys) .*/\2/p' "$log" | sort | uniq -c | sort -rn | head -20
     echo "$into: $(count "$into/Contents/Resources/Programs" '*') files, $(cat "$into"/Contents/Resources/Programs/* | wc -c | awk '{print int($1 / 1024)}') KB, on the disk $(du -sk "$into/Contents/Resources/Programs" | cut -f1) KB"
+}
+
+# What others get: a compiler that was built without its profile makes the same programs, only slower, and nothing else says so. PROFILE=none: all the same.
+# And one whose making nobody has compared with the last one's: whoever has kept programs makes them anew after the update
+for_others() {
+    local words; words="$(/usr/bin/python3 -I tools/made.py read "$1/Contents/Frameworks/libBroadcomV3D71Compiler.dylib")" || fail "$1 has no compiler that says what it is: tools/compiler.sh, tools/build-plugin.sh"
+    [[ "$words" != *" profile none"* ]] || [ "${PROFILE:-}" = none ] || fail "the compiler of $1 was built without a profile, so each program that has to be made takes a tenth longer: tools/profile.sh use <profile>. (PROFILE=none: so be it)"
+    grep -q "^$(awk '{print $4}' <<< "$words") " compiler/made.txt || echo "given.sh: the compiler of $1 is a making of its own: what others have kept is made anew. If it makes the same programs as theirs, tools/made.sh says so"
 }
 
 # The test. Programs that were made from what was asked for are the very files that the process had made itself; with them a process whose own folder is
@@ -102,7 +119,7 @@ test_all() {
         cmp -s "$file" "$programs/${file##*/}" || different=$((different + 1)); compared=$((compared + 1))
     done
     check "$([ "$different" = 0 ] && [ "$compared" -gt 20 ] && echo 0 || echo 1)" "$compared files are those that the process made itself, for V3D 7.1.10" "$different differ"
-    check "$([ "$(count "$programs" '*.v3dc')" = "$((2 * $(count "$t/own" '*.v3dc')))" ] && echo 0 || echo 1)" "and as many programs are for V3D 7.1.7"
+    check "$([ "$(count "$programs" '*.v3dc')" = "$(count "$t/own" '*.v3dc')" ] && [ "$(count "$programs" '*.v3dcu')" = 1 ] && echo 0 || echo 1)" "each program is there once for V3D 7.1.7 and 7.1.10, with one list of kinds of contents"
     check "$(codesign --verify --strict "$t/given.bundle" 2>/dev/null && echo 0 || echo 1)" "the bundle's signature holds"
 
     said="$(ask "$t/given.bundle" V3DCACHE="$t/empty")"; check "$(holds "14, the compiler was not loaded, SIMD groups of 32" "$said")" "a process with an empty folder compiles nothing" "$said"
@@ -130,25 +147,27 @@ RULES
     different=0; for file in "$t"/again/*.v3dc; do cmp -s "$file" "$t/own/${file##*/}" || different=$((different + 1)); done
     check "$([ "$different" = 0 ] && [ "$(count "$t/again" '*.v3dc')" -gt 10 ] && echo 0 || echo 1)" "but made anew, the same"
 
-    # Another build has other names. The number that they are made of is the one of the file's first part, whichever part a process loads
-    local which
-    for which in 0 1 "0 1"; do
+    # Programs are found by the making of programs that the compiler is (struct v3dc_made), not by which build: one of other sources that makes the same finds all of them; one that makes others none;
+    # and one that makes the same but for fragment programs that give up pixels (none of these do) takes them over from the making before, under names of its own. (What is counted is what the
+    # process says that it has to compile. The compiler may be loaded all the same, once: that one function does not translate alone, only the sources know that said so)
+    local which name=d0000000000000000000000000000001 made; made="$(number "$plain" | cut -d' ' -f1)"
+    for which in "sources=$name|0|another build of the same making compiles nothing" "making=$name|13|the programs of another making are not taken" \
+                 "making=$name before=$made:1|0|those of the making before are taken where both make the same" "making=$name before=$made:9|13|but not by a rule that is not known here"; do
         rm -rf "$t/other.bundle"; cp -R "$t/given.bundle" "$t/other.bundle"; rm -rf "$t/other.bundle/Contents/Resources/Programs"
-        /usr/bin/python3 -I - "$t/other.bundle/Contents/Frameworks/libBroadcomV3D71Compiler.dylib" "$which" <<'PY'
-import struct, sys
-data = bytearray(open(sys.argv[1], "rb").read())
-for part in map(int, sys.argv[2].split()):
-    at = struct.unpack_from(">5I", data, 8 + 20 * part)[2] + 32
-    while struct.unpack_from("<I", data, at)[0] != 0x1B:  # LC_UUID
-        at += struct.unpack_from("<I", data, at + 4)[0]
-    data[at + 8] ^= 0xFF
-open(sys.argv[1], "wb").write(data)
-PY
+        # shellcheck disable=SC2086 # (words, one by one)
+        /usr/bin/python3 -I tools/made.py set "$t/other.bundle/Contents/Frameworks/libBroadcomV3D71Compiler.dylib" ${which%%|*}
         codesign --force --sign - "$t"/other.bundle/Contents/Frameworks/*.dylib "$t/other.bundle" 2> /dev/null
-        rm -rf "$t/others"; cp -R "$t/own" "$t/others"; said="$(ask "$t/other.bundle" V3DCACHE="$t/others")"
-        if [ "$which" = 1 ]; then check "$(holds "the compiler was not loaded" "$said")" "another number in the file's second part alone changes no name" "$said"
-        else check "$(holds "the compiler was loaded" "$said")" "another build's programs are not taken" "$said"; fi
-        [ "$which" != "0 1" ] || cp "$t"/other.bundle/Contents/Frameworks/*.dylib "$t/other.dylib"
+        rm -rf "$t/others"; cp -R "$t/own" "$t/others"; said="$(ask "$t/other.bundle" V3DLOG=1 V3DFRESH=1 V3DCACHE="$t/others")"
+        count="$(grep -c "are not kept yet" <<< "$said" || true)" wanted="$(cut -d'|' -f2 <<< "$which")"
+        check "$(grep -q "of 14, " <<< "$said" && { [ "$count" = "$wanted" ] || [ "$wanted" != 0 -a "$count" -ge 10 ]; } && echo 0 || echo 1)" "${which##*|}" "$count compiled: $(tail -1 <<< "$said")"
+        said="$(ask "$t/other.bundle" V3DCACHE="$t/others")"; check "$(holds "the compiler was not loaded, " "$said")" "  and the next process of that build needs no compiler" "$said"
+        case "$which" in
+        *":1|"*) # and from now on they are its own: without the making before
+            /usr/bin/python3 -I tools/made.py set "$t/other.bundle/Contents/Frameworks/libBroadcomV3D71Compiler.dylib" before=
+            codesign --force --sign - "$t"/other.bundle/Contents/Frameworks/*.dylib "$t/other.bundle" 2> /dev/null; said="$(ask "$t/other.bundle" V3DCACHE="$t/others")"
+            check "$(holds "the compiler was not loaded, " "$said")" "  nor does it when it knows nothing of the making before any more" "$said";;
+        "making=$name|"*) cp "$t"/other.bundle/Contents/Frameworks/*.dylib "$t/other.dylib";;
+        esac
     done
     # The loader may take another part of the compiler than of the plug-in: that is no other build. (macOS 27.2 does so for a plug-in and a tool of arm64 alone)
     rm -rf "$t/part.bundle"; cp -R "$plain" "$t/part.bundle"; lipo -thin arm64 -output "$t/part.bundle/Contents/MacOS/BroadcomV3D71MTLDriver" "$plain/Contents/MacOS/BroadcomV3D71MTLDriver"
@@ -182,6 +201,11 @@ C
     check "$(grep -q "was called" <<< "$said" && echo 1 || holds "is of another version than this plug-in" "$said")" "nothing of a compiler of another version is called" "$said"
     said="$(ask "$t/swapped.bundle" V3DLOG=1 V3DCACHE=)" || said="it ended: $said" # (and there from the start)
     check "$(grep -q "was called\|it ended" <<< "$said" && echo 1 || holds "is of another version than this plug-in" "$said")" "nor does a process end that finds one when it starts" "$said"
+    # And one of this very version whose structures are longer: they grow at their ends from build to build (V3DC_SIZES)
+    rm -rf "$t/swapped.bundle"; cp -R "$plain" "$t/swapped.bundle"; /usr/bin/python3 -I tools/made.py set "$t/swapped.bundle/Contents/Frameworks/libBroadcomV3D71Compiler.dylib" sizes=1
+    codesign --force --sign - "$t/swapped.bundle/Contents/Frameworks/libBroadcomV3D71Compiler.dylib" "$t/swapped.bundle" 2> /dev/null
+    said="$(ask "$t/swapped.bundle" V3DLOG=1 V3DCACHE=)" || said="it ended: $said"
+    check "$(grep -q "it ended" <<< "$said" && echo 1 || holds "is of another version than this plug-in" "$said")" "nor is one asked whose structures have other lengths" "$said"
     [ "$bad" = 0 ] && echo "given: all through" || echo "given: $bad FAILED"
     [ "$bad" = 0 ]
 }
@@ -189,7 +213,8 @@ C
 case "${1:-}" in
 collect) [ $# -ge 3 ] || fail "collect <to> <from>..."; shift; collect "$@";;
 guest) echo "cd /private/var/folders; echo; echo BEGIN v3dasked; find . -name '*.v3dca' | tar -czf - -T - | base64 | fold -w 120; echo END v3dasked";;
-make) [ $# -ge 2 ] || fail "make <folder>..."; shift; make_programs "$maker" "${BUNDLE:-$root/build/pi/BroadcomV3D71MTLDriver.bundle}" "$@";;
+make) [ $# -ge 2 ] || fail "make <folder>..."; shift; into="${BUNDLE:-$root/build/pi/BroadcomV3D71MTLDriver.bundle}"
+    for_others "$into"; make_programs "$maker" "$into" "$@";;
 test) test_all;;
-*) sed -n '5,17p' "$0"; exit 2;;
+*) sed -n '5,19p' "$0"; exit 2;;
 esac

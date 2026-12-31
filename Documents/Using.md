@@ -1,6 +1,6 @@
 # Using the driver
 
-This is for a Raspberry Pi 5 on which macOS 26.5 already starts. The [README](../README.md) says what that takes. [Building.md](Building.md) says how
+This is for a Raspberry Pi 5 on which macOS 26.5 or 26.7.5 already starts. The [README](../README.md) says what that takes. [Building.md](Building.md) says how
 the driver is made. [Limits.md](Limits.md) says what it cannot do.
 
 ## Installing
@@ -11,9 +11,13 @@ the driver is made. [Limits.md](Limits.md) says what it cannot do.
    ```sh
    ditto BroadcomV3D71MTLDriver.bundle /Library/GPUBundles/BroadcomV3D71MTLDriver.bundle
    chown -R root:wheel /Library/GPUBundles/BroadcomV3D71MTLDriver.bundle
+   chflags -R restricted /Library/GPUBundles/BroadcomV3D71MTLDriver.bundle
    ```
 
-3. For 3D in Safari, put a second copy on the system's volume: [SystemVolume.md](SystemVolume.md).
+   Without the last line macOS does not load the plug-in where System Integrity Protection guards its files, and then there is no desktop. The flag can be set and taken away only while
+   that protection is off, for example in Recovery. Before you replace the bundle, take the flag away with `chflags -R norestricted` and the same path.
+
+3. For Safari, put a second copy on the system's volume: [SystemVolume.md](SystemVolume.md).
 4. Restart, and look:
 
    ```sh
@@ -25,7 +29,8 @@ the driver is made. [Limits.md](Limits.md) says what it cannot do.
 Both parts are signed ad hoc, without a developer's identity. The system has to accept such code, in the kernel and in macOS's own programs. The plug-in has the rights of every
 program that loads it: nobody but root may be able to change its folder.
 
-Kernel extension and plug-in should come from one build; both copies of the plug-in must. Before you replace a bundle, remove the old one.
+Kernel extension and plug-in should come from one build; both copies of the plug-in must. Before you replace a bundle, remove the old one. The desktop and most programs that run
+meanwhile go on with the one that they began with. A program in a sandbox may draw nothing new until you start it again.
 
 A shader is compiled when a program first uses it, so an app can be slow the first time. The result is kept in the folder `BroadcomV3D71` in the user's cache
 folder (`getconf DARWIN_USER_CACHE_DIR`), which is cleaned up at 128 MB.
@@ -85,10 +90,12 @@ of macOS and of programs. `v3dfailed=1` writes shaders that do not compile or th
 include parts of pictures from the screen. Use them only on your own machine, and pass nothing of that on.
 
 `v3dperf=1`, or `V3DPERF=1` for a single program, writes into the system's log what the time goes to. While it is on, whoever makes the file `/var/tmp/v3dpicture` also gets lines about how
-the next pictures were drawn, with the names that programs gave their textures and shader functions, but not what the pictures show. Read such a log before you pass it on. If the file's text
-is `<pictures> <passes> jobs`, for example `1 3 jobs`, what the GPU was given for these pictures (those with at least so many passes) is written as well: its command lists, shaders, vertices
-and other buffers, as files in the folder `told` beside the kept shaders. The textures are left out, but the buffers can still include parts of pictures, so pass these files on to nobody.
-With `v3dperf=2` the lines go to the kernel's log too. If the kernel writes its log to a serial line, drawing then stops for 0.1 to 0.2 s every five seconds.
+the next pictures were drawn, with the names that programs gave their textures and shader functions, but not what the pictures show. With `<pictures> <passes> jobs` as its text, for example `1 3 jobs`, what the GPU was given for these
+pictures is written too, into the folder `told` beside the kept shaders: command lists, shaders, vertices and other buffers of up to 1 MB. Textures are left out, but the buffers can still
+include parts of pictures, so pass these files on to nobody. Only if root makes that file, with `holds=<word>` behind the two numbers, does WindowServer also write out a texture
+that such a function reads: its numbers into the log, and all its pixels into a file in the same folder. Read such a log before you pass it on, and such files. The folder cleans itself: it never has more than
+1 GB, or a twentieth of what is free on the disk if that is less, nothing is written when less than 5 GB or a twentieth of the disk are free, and what is older than a week goes when the next picture is told. With
+`v3dperf=2` the lines go to the kernel's log too. If the kernel writes its log to a serial line, drawing then stops for 0.1 to 0.2 s every five seconds.
 
 ## Measuring
 
@@ -112,7 +119,8 @@ These go into the environment of a program that you start from a shell:
 
 - The kernel extension: lines that begin with `BroadcomV3D71:`, in the system's log and on the serial console. After a good start one says
   `self-test passed`.
-- The plug-in: lines that begin with `BroadcomV3D71Device:`, in the system's log. A line that repeats is written the 1st, 2nd, 4th, 8th time and so on.
+- The plug-in: lines that begin with `BroadcomV3D71Device:`, in the system's log. A line that repeats is written the 1st, 2nd, 4th, 8th time and so on,
+  and once more when it comes after three hours without it. With `v3dperf=1` one line counts what failed, such as command buffers or compiling a shader, and how often it was well again.
 
 ```sh
 /usr/bin/log show --last boot --style compact --predicate 'eventMessage CONTAINS "BroadcomV3D71"'
@@ -134,7 +142,7 @@ eighth of it, until it has behaved for a while.
 | A program hangs the GPU again and again | That program is slow or stops drawing, others stutter | The same |
 | The self-test at the start fails twice | The processor should draw, slowly | `V3DSelfTest` No; log: `self-test failed at ...` |
 | The GPU does not start in five tries | There is no GPU, and the processor should draw | log: `the GPU does not start` |
-| The GPU does not come back from a reset | Pictures stop changing, and programs are told that the device is gone. The driver tries again after 1 s, 2 s, 4 s, up to 64 s | `V3DWorks` 0, `V3DFailedResets` and `V3DRefusedJobs` go up; log: `the GPU does not come back from a reset`, later perhaps `the GPU is back` |
+| The GPU does not come back from a reset | Pictures stop changing: what programs draw meanwhile is lost. The driver tries again after 1 s, 2 s, 4 s, up to 64 s, and then they go on | `V3DWorks` 0, `V3DFailedResets` and `V3DRefusedJobs` go up; log: `the GPU does not come back from a reset`, later perhaps `the GPU is back` |
 | An interrupt stays on without a reason | Nothing, or a little less speed: the driver asks the GPU itself | `V3DInterruptLineUp` 1; log: `the interrupt line stays up` |
 
 If there is no usable desktop, start once with `v3dmetal=0`: then only the test tools use the GPU, and the processor draws.

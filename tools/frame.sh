@@ -33,8 +33,12 @@ EOF
     plant "the window of such a draw does not count" "(struct BroadcomV3D71Box){all[i].left, all[i].top, all[i].right, all[i].bottom, 0, false};" "(struct BroadcomV3D71Box){0};"
     plant "a draw reaches less far to the right" "((greatest[0] + middle[0]) >> 6) + 2" "((greatest[0] + middle[0]) >> 6) - 1"
     plant "a draw reaches less far down" "((greatest[1] + middle[1]) >> 6) + 2" "((greatest[1] + middle[1]) >> 6) - 1"
+    plant "a rectangle reaches less far to the right" "mayEnd(greatest[0] + middle[0], four)" "mayEnd(greatest[0] + middle[0], four) - 1"
+    plant "a rectangle reaches less far down" "mayEnd(greatest[1] + middle[1], four)" "mayEnd(greatest[1] + middle[1], four) - 1"
     plant "a window that was taken back is still noted" "        _clipCount--; // something" "        break; // something"
     plant "lines that are wide reach no further" " && (self->_fill == MTLTriangleFillModeFill || !(self->_lineWidth > 1));" ";"
+    plant "a word that is loaded into nowhere is not passed over" "            found.word += 4;" "            found.word += magic && to == 6 ? 0 : 4;"
+    plant "what is loaded into nowhere is not known" "            if (to != 9 && to != 6) {" "            if (to != 9) {"
     plant "the frame has the tiles of before" "    tileSize(MAX(bytes, 4u), pass.samples4, &pass.tileWidth, &pass.tileHeight);" ""
     exit $missed
 fi
