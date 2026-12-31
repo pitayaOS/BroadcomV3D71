@@ -1,3 +1,4 @@
 # Which sources of the compiler make which programs (tools/made.sh, tools/made.py). Kept programs have the making in their names: sources that make the same programs as others before them have
 # the same making, so whoever has kept some keeps them over an update. Sources that are not here are a making of their own.
 # <digest of the sources> <making: the digest of those that first made it> [<an earlier making>:<rule>: its programs are the same but for some, enum v3dc_rule in pipeline.h]
+899a72ce39dd7b2bfd3431dc8a5fd506 e08eed56e28c01d465ef8a8befb43c5a

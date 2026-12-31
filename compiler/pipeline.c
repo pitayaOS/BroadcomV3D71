@@ -4642,6 +4642,36 @@ same_barriers(nir_shader *s)
 	return same;
 }
 
+/* A way that a kernel has been compiled in, with all that is known of it behind compile(): the one that stays is often not the last one, and is not made again then */
+struct way {
+	struct { unsigned own; uint8_t rounds; bool plain, streams, rows, apart; } by; /* (`rows` makes no difference to a plain one, and is false there) */
+	struct air_function function;
+	struct compiled cs;
+	struct v3dc_ahead ahead;
+	struct held held;
+	struct v3dc_reach puts;
+	struct v3dc_lookups lookups;
+	uint32_t far, keeps_buffers, second_bytes;
+	unsigned own;
+	float spared;
+	bool changed, could_stream, small_places, together, known_used;
+};
+enum { WAYS = 4 }; /* the best one so far, the best one with rows, the plain one, and one more */
+
+static bool
+same_way(const struct way *a, const struct way *b)
+{
+	return a->by.own == b->by.own && a->by.rounds == b->by.rounds && a->by.plain == b->by.plain && a->by.streams == b->by.streams && a->by.rows == b->by.rows && a->by.apart == b->by.apart;
+}
+
+static void
+forget_way(struct way *w)
+{
+	drop(&w->cs);
+	ralloc_free(w->function.nir);
+	memset(w, 0, sizeof(*w));
+}
+
 struct v3dc_kernel *
 v3dc_kernel_create(const void *bitcode, size_t bytes, const struct v3dc_kernel_options *options)
 {
@@ -4676,7 +4706,41 @@ v3dc_kernel_create(const void *bitcode, size_t bytes, const struct v3dc_kernel_o
 	/* the rows and taps of filters are joined; the ways have been gone without that too; and what they came to with it */
 	bool rows = (options->allowed & V3DC_ROWS_AS_WRITTEN) == 0, both = false, any_joined = false, in_doubt = false; /* (that is: whether what was joined is any quicker) */
 	struct { float time; bool plain, streams; uint8_t rounds; unsigned own; } with_rows = { 0 };
+	/* what is known of a way behind compile() */
+	struct v3dc_ahead ahead = { 0 };
+	struct held held = { 0 };
+	struct v3dc_reach puts = { 0 };
+	struct v3dc_lookups lookups = { 0 };
+	uint32_t far = 0, second_bytes = 0;
+	unsigned own = 0;
+	float spared = 0; /* (likely_time() takes all lookups for equally long) */
+	bool changed = false, could_stream = false, small_places = false, together = false, made = false;
+	struct way *ways = calloc(WAYS + 1, sizeof(*ways)), *const now = ways != NULL ? &ways[WAYS] : NULL; /* (without memory for them each is made again) */
 again:
+	if (ways != NULL) {
+		memset(now, 0, sizeof(*now));
+		now->by.own = most_own;
+		now->by.rounds = rounds;
+		now->by.plain = plain;
+		now->by.streams = streams;
+		now->by.rows = rows && !plain;
+		now->by.apart = kernel.apart;
+		for (unsigned k = 0; k < WAYS; k++) {
+			if (ways[k].function.nir != NULL && same_way(&ways[k], now)) {
+				*now = ways[k];
+				memset(&ways[k], 0, sizeof(ways[k]));
+				break;
+			}
+		}
+	}
+	const bool there = ways != NULL && now->function.nir != NULL;
+	if (there) {
+		function = now->function;
+		cs = now->cs;
+		out->keeps_buffers = now->keeps_buffers;
+		out->known_used = now->known_used;
+		goto have;
+	}
 	air_kernel_to_nir(bitcode, bytes, &air_options, &kernel, &function);
 	while (function.nir == NULL && function.no_rows != 0) { /* these are written through a copy, as those are that are no rows */
 		uint32_t left = function.no_rows;
@@ -4695,12 +4759,12 @@ again:
 	out->width = function.width;
 	STATIC_ASSERT(sizeof(out->mesh) == sizeof(function.mesh) && offsetof(struct v3dc_mesh, payload) == offsetof(struct air_mesh, payload));
 	memcpy(&out->mesh, &function.mesh, sizeof(out->mesh));
-	const uint32_t far = far_buffers(function.nir, &out->keeps_buffers);
+	far = far_buffers(function.nir, &out->keeps_buffers);
 	nothing_in(function.nir, options->mixing.unset);
 	mix_floats(function.nir, &function, &options->mixing);
 	if (options->print)
 		nir_print_shader(function.nir, stdout);
-	const struct v3dc_reach puts = reach_of_copy(function.nir, true);
+	puts = reach_of_copy(function.nir, true);
 	struct v3dc_options compile_options = { .version = V3DC_VERSION, .gpu_patch = options->gpu_patch, .allowed = options->allowed, .print = options->print };
 	if (options->known_count != 0) {
 		for (uint32_t i = 0; i < options->known_count && compile_options.known_count < V3DC_KNOWN; i++) {
@@ -4728,13 +4792,12 @@ again:
 	}
 	if ((options->allowed & V3DC_DIVISIONS_AS_WRITTEN) == 0)
 		NIR_PASS(_, function.nir, columns_again); /* (vectors stay as they are: by their instructions it is seen below which loops are short enough to be written out) */
-	struct v3dc_ahead ahead = { 0 };
-	struct held held = { 0 };
-	bool changed = false;
-	unsigned own = 0;
-	bool could_stream = false, joined = false, masks = false;
-	uint32_t second_bytes = 0;
-	float spared = 0; /* (likely_time() takes all lookups for equally long) */
+	memset(&ahead, 0, sizeof(ahead));
+	memset(&held, 0, sizeof(held));
+	changed = could_stream = small_places = false;
+	own = second_bytes = 0;
+	spared = 0;
+	bool joined = false, masks = false;
 	if (plain) {
 		settle(function.nir, AS_LOOPS, NULL);
 		as_it_is(function.nir, &held, (options->allowed & V3DC_DIVISIONS_AS_WRITTEN) == 0);
@@ -4807,16 +4870,31 @@ again:
 		if (options->print)
 			nir_print_shader(function.nir, stdout);
 	}
-	bool small_places = false;
 	if ((options->allowed & V3DC_DIVISIONS_AS_WRITTEN) == 0) {
 		NIR_PASS(_, function.nir, divide_small, options->size, function.offsets, options->near ? NULL : &small_places);
 		NIR_PASS(_, function.nir, join_limits);
 	}
 	if ((options->allowed & V3DC_ZEROS_AS_WRITTEN) == 0)
 		NIR_PASS(_, function.nir, leave_out_zeros);
-	const bool together = same_barriers(function.nir); /* (compile() changes it) */
-	const struct v3dc_lookups lookups = lookups_of(function.nir);
-	const bool made = compile(compiler, &key, function.nir, &compile_options, "kernel", &cs, out->error);
+	together = same_barriers(function.nir); /* (compile() changes it) */
+	lookups = lookups_of(function.nir);
+	made = compile(compiler, &key, function.nir, &compile_options, "kernel", &cs, out->error);
+have:
+	if (there) {
+		ahead = now->ahead;
+		held = now->held;
+		puts = now->puts;
+		lookups = now->lookups;
+		far = now->far;
+		second_bytes = now->second_bytes;
+		own = now->own;
+		spared = now->spared;
+		changed = now->changed;
+		could_stream = now->could_stream;
+		small_places = now->small_places;
+		together = now->together;
+		made = true;
+	}
 	const bool aside = !made || cs.data->spill_size != 0;
 	const bool wide = own != 0 && made && cs.data->threads < 4; /* with less that is kept there may be registers for four threads */
 	if (!settled && (best < INFINITY || (changed && aside) || wide)) {
@@ -4901,6 +4979,43 @@ again:
 		/* too many values at once for the registers: with one part after the other there are fewer (MPS's sort of numbers with their places) */
 		kernel.apart = true;
 afresh:
+		if (made && ways != NULL) { /* it may be asked for again: in the place of one that is none of those (the next one is not begun yet: this is still the way that `now` says) */
+			struct way *place = NULL;
+			for (unsigned k = 0; k < WAYS; k++) {
+				const struct way *w = &ways[k];
+				const bool is_best = w->by.plain == best_plain && w->by.rounds == best_rounds && w->by.own == best_own && best < INFINITY;
+				const bool is_with_rows = both && w->by.plain == with_rows.plain && w->by.rounds == with_rows.rounds && w->by.own == with_rows.own && w->by.streams == with_rows.streams;
+				if (w->function.nir == NULL) {
+					place = &ways[k];
+					break;
+				}
+				if (place == NULL && !is_best && !is_with_rows && !w->by.plain)
+					place = &ways[k];
+			}
+			if (place != NULL) {
+				if (place->function.nir != NULL)
+					forget_way(place);
+				now->function = function;
+				now->cs = cs;
+				now->ahead = ahead;
+				now->held = held;
+				now->puts = puts;
+				now->lookups = lookups;
+				now->far = far;
+				now->keeps_buffers = out->keeps_buffers;
+				now->second_bytes = second_bytes;
+				now->own = own;
+				now->spared = spared;
+				now->changed = changed;
+				now->could_stream = could_stream;
+				now->small_places = small_places;
+				now->together = together;
+				now->known_used = out->known_used;
+				*place = *now;
+				function = (struct air_function){ 0 };
+				cs = (struct compiled){ 0 };
+			}
+		}
 		drop(&cs);
 		cs = (struct compiled){ 0 };
 		ralloc_free(function.nir);
@@ -4950,6 +5065,11 @@ afresh:
 	out->clocks = cs.data->clocks;
 	out->offsets = small_places ? function.offsets : 0;
 done:
+	for (unsigned k = 0; k < WAYS && ways != NULL; k++) {
+		if (ways[k].function.nir != NULL)
+			forget_way(&ways[k]);
+	}
+	free(ways);
 	if (function.nir != NULL)
 		ralloc_free(function.nir);
 	drop(&cs);

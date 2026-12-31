@@ -14439,3 +14439,344 @@ of 4,500 sets of numbers. The rules hold as before for all other programs.
  
     # This is how SpvOpFOrdNotEqual might be implemented.  Replace it with
     # SpvOpLessOrGreater.
+
+76. Less work for the same programs. Of the strategies with two threads the one stays that puts the least aside, and that is known when the registers are given out; but each one's instructions were put in order as well, as often as
+nir_shader.schedules says. Now only those of the one that stays are (v3d_order_now()), and of a fragment program's two forms both only where nothing but their lengths can tell which is better. What a block's instructions have to wait
+for is found once for all orders that are tried, with the way through the graph, and not for each again. And whoever chooses the next instruction asks first whether one would be taken before the one there is, which is two numbers
+compared, and only then whether it can stand there at all. Every program comes out as before, byte for byte. A convolution of 32 by 32 channels, which needs more registers than there are, takes about half as long to compile with this.
+
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -6595,9 +6595,23 @@
+                 vir_dumpi(c);
+         }
+ 
+-        v3d_vir_to_qpu(c, temp_registers);
++        if (c->order_later)
++                c->waiting = temp_registers;
++        else
++                v3d_vir_to_qpu(c, temp_registers);
+ }
+ 
++/* BroadcomV3D71 */
++void
++v3d_order_now(struct v3d_compile *c)
++{
++        struct qpu_reg *registers = c->waiting;
++        c->order_later = false;
++        c->waiting = NULL;
++        if (registers)
++                v3d_vir_to_qpu(c, registers);
++}
++
+ /* BroadcomV3D71: whether the program after vir_opt_further() is the better one:
+  * with more threads, or as many and less put aside, or as much and fewer
+  * instructions. A program that fails either way is told as it was.
+@@ -6632,6 +6646,7 @@
+          * with a limit of 0, which would have it allocated in another way.
+          */
+         before->probe_only = false;
++        before->order_later = c->order_later;
+         before->max_tmu_spills = c->max_tmu_spills;
+         if (c->compilation_result == V3D_COMPILATION_SUCCEEDED && c->threads == threads)
+                 before->max_tmu_spills = MIN2(before->max_tmu_spills,
+@@ -6639,7 +6654,15 @@
+         allocate_and_schedule(before);
+ 
+         c->before = NULL;
++        /* Only with as many threads and as much put aside do their lengths count */
++        if (c->waiting && before->waiting && c->threads == before->threads &&
++            c->spills + c->fills == before->spills + before->fills) {
++                v3d_order_now(c);
++                v3d_order_now(before);
++        }
+         if (!is_better(c, before))
+                 vir_exchange(c, before);
++        free(before->waiting);
++        before->waiting = NULL;
+         vir_free_instructions(before);
+ }
+--- a/src/broadcom/compiler/qpu_schedule.c
++++ b/src/broadcom/compiler/qpu_schedule.c
+@@ -63,6 +63,9 @@
+          * can be consumed.
+          */
+         uint32_t latency;
++
++        /* BroadcomV3D71: get_instruction_priority(), asked once */
++        int priority;
+ };
+ 
+ /* When walking the instructions in reverse, we need to swap before/after in
+@@ -1444,6 +1447,14 @@
+                         continue;
+                 }
+ 
++                /* BroadcomV3D71: one that would not be taken before the one there is
++                 * needs none of the questions below, of which some are dear.
++                 */
++                int prio = n->priority;
++                if (chosen && (prio < chosen_prio ||
++                               (prio == chosen_prio && n->delay <= chosen->delay)))
++                        continue;
++
+                 /* Don't choose the branch instruction until it's the last one
+                  * left.  We'll move it up to fit its delay slots after we
+                  * choose it.
+@@ -1620,8 +1631,6 @@
+                         }
+                 }
+ 
+-                int prio = get_instruction_priority(c->devinfo, inst);
+-
+                 if (read_stalls(c->devinfo, scoreboard, inst)) {
+                         /* Don't merge an instruction that stalls */
+                         if (prev_inst)
+@@ -2920,48 +2929,120 @@
+         return time;
+ }
+ 
++/* BroadcomV3D71: a block's instructions with all that one has to wait for of the others.
++ * That is the same however often they are put in order, and to find it takes longer
++ * than to put them in order. So it is found once, and each time begins with a copy.
++ */
++struct block_graph {
++        struct dag *dag;
++        unsigned count;
++        struct schedule_node **nodes;  /* as the instructions stand */
++        struct schedule_node **upward; /* each behind all that wait for it: dag_traverse_bottom_up() */
++        unsigned head_count;
++        struct schedule_node **heads;
++        struct {
++                struct dag_edge *edges;
++                unsigned bytes;
++                uint32_t parents, delay;
++        } *was;
++};
++
++struct walk {
++        struct schedule_node **to;
++        unsigned count;
++        struct v3d_compile *c;
++};
++
++static void
++note_node(struct dag_node *node, void *state)
++{
++        struct walk *walk = state;
++        compute_delay(node, walk->c);
++        walk->to[walk->count++] = (struct schedule_node *)node;
++}
++
++static struct block_graph *
++graph_of_block(struct v3d_compile *c, struct qblock *block)
++{
++        struct block_graph *g = rzalloc(NULL, struct block_graph);
++        struct list_head setup_list;
++        list_inithead(&setup_list);
++        g->dag = dag_create(g);
++        g->count = list_length(&block->instructions);
++        g->nodes = ralloc_array(g, struct schedule_node *, g->count);
++        g->upward = ralloc_array(g, struct schedule_node *, g->count);
++        g->heads = ralloc_array(g, struct schedule_node *, g->count);
++        g->was = rzalloc_size(g, g->count * sizeof(*g->was));
++
++        /* Wrap each instruction in a scheduler structure. */
++        unsigned i = 0;
++        list_for_each_entry(struct qinst, qinst, &block->instructions, link) {
++                struct schedule_node *n = rzalloc(g, struct schedule_node);
++                dag_init_node(g->dag, &n->dag);
++                n->inst = qinst;
++                n->priority = get_instruction_priority(c->devinfo, &qinst->qpu);
++                list_addtail(&n->link, &setup_list);
++                g->nodes[i++] = n;
++        }
++
++        calculate_forward_deps(c, g->dag, &setup_list);
++        calculate_reverse_deps(c, g->dag, &setup_list);
++
++        struct walk walk = { .to = g->upward, .c = c };
++        dag_traverse_bottom_up(g->dag, note_node, &walk);
++        assert(walk.count == g->count);
++
++        list_for_each_entry(struct schedule_node, n, &g->dag->heads, dag.link)
++                g->heads[g->head_count++] = n;
++        for (i = 0; i < g->count; i++) {
++                const struct schedule_node *n = g->nodes[i];
++                g->was[i].bytes = n->dag.edges.size;
++                g->was[i].edges = ralloc_memdup(g, n->dag.edges.data, n->dag.edges.size);
++                g->was[i].parents = n->dag.parent_count;
++                g->was[i].delay = n->delay;
++        }
++        return g;
++}
++
++/* The block's instructions are those that the graph was made of, or copies of them in the
++ * same order.
++ */
+ static uint32_t
+ qpu_schedule_instructions_block(struct v3d_compile *c,
+                                 struct choose_scoreboard *scoreboard,
+                                 struct qblock *block,
++                                struct block_graph *g,
+                                 enum quniform_contents *orig_uniform_contents,
+                                 uint32_t *orig_uniform_data,
+                                 uint32_t *next_uniform)
+ {
+-        void *mem_ctx = ralloc_context(NULL);
+-        scoreboard->dag = dag_create(mem_ctx);
+-        struct list_head setup_list;
+-
+-        list_inithead(&setup_list);
+-
+-        /* Wrap each instruction in a scheduler structure. */
+-        while (!list_is_empty(&block->instructions)) {
++        scoreboard->dag = g->dag;
++        list_inithead(&g->dag->heads);
++        for (unsigned i = 0; i < g->count; i++) {
+                 struct qinst *qinst = (struct qinst *)block->instructions.next;
+-                struct schedule_node *n =
+-                        rzalloc(mem_ctx, struct schedule_node);
+-
+-                dag_init_node(scoreboard->dag, &n->dag);
+-                n->inst = qinst;
+-
++                struct schedule_node *n = g->nodes[i];
+                 list_del(&qinst->link);
+-                list_addtail(&n->link, &setup_list);
++                n->inst = qinst;
++                n->unblocked_time = 0;
++                n->delay = g->was[i].delay;
++                n->dag.parent_count = g->was[i].parents;
++                memcpy(n->dag.edges.data, g->was[i].edges, g->was[i].bytes);
++                list_inithead(&n->dag.link);
+         }
++        assert(list_is_empty(&block->instructions));
++        for (unsigned i = 0; i < g->head_count; i++)
++                list_addtail(&g->heads[i]->dag.link, &g->dag->heads);
+ 
+-        calculate_forward_deps(c, scoreboard->dag, &setup_list);
+-        calculate_reverse_deps(c, scoreboard->dag, &setup_list);
+-
+-        dag_traverse_bottom_up(scoreboard->dag, compute_delay, c);
+         if (scoreboard->shake != 0) {
+                 uint32_t random[2] = { scoreboard->shake * 2654435761u, scoreboard->shake };
+-                dag_traverse_bottom_up(scoreboard->dag, shake_delay, random);
++                for (unsigned i = 0; i < g->count; i++)
++                        shake_delay(&g->upward[i]->dag, random);
+         }
+ 
+         uint32_t cycles = schedule_instructions(c, scoreboard, block,
+                                                 orig_uniform_contents,
+                                                 orig_uniform_data,
+                                                 next_uniform);
+-
+-        ralloc_free(mem_ctx);
+         scoreboard->dag = NULL;
+ 
+         return cycles;
+@@ -3080,9 +3161,13 @@
+         unsigned tries = c->s->schedules, length = list_length(&block->instructions);
+         if (length > LONG)
+                 tries = MIN2(tries, FEW);
+-        if (tries <= 1 || length < SHORT || debug)
+-                return qpu_schedule_instructions_block(c, scoreboard, block, contents,
+-                                                       data, next_uniform);
++        struct block_graph *graph = graph_of_block(c, block);
++        if (tries <= 1 || length < SHORT || debug) {
++                const uint32_t only = qpu_schedule_instructions_block(c, scoreboard, block, graph, contents,
++                                                                      data, next_uniform);
++                ralloc_free(graph);
++                return only;
++        }
+ 
+         struct list_head kept;
+         list_replace(&block->instructions, &kept);
+@@ -3112,7 +3197,7 @@
+                         list_addtail(&copy->link, &block->instructions);
+                 }
+                 scoreboard->shake = k == tries ? chosen : k;
+-                cycles = qpu_schedule_instructions_block(c, scoreboard, block, contents,
++                cycles = qpu_schedule_instructions_block(c, scoreboard, block, graph, contents,
+                                                          data, next_uniform);
+                 const uint32_t clocks = c->qpu_inst_count - count +
+                                         c->qpu_inst_stalled_count - stalled;
+@@ -3122,6 +3207,7 @@
+                 }
+         }
+         scoreboard->shake = 0;
++        ralloc_free(graph);
+         list_for_each_entry_safe(struct qinst, q, &kept, link)
+                 free(q);
+         return cycles;
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -839,6 +839,13 @@
+          */
+         struct v3d_compile *before;
+ 
++        /* BroadcomV3D71: the instructions are put in order by v3d_order_now(), once
++         * it is known that this program stays, and until then `waiting` has the
++         * registers.
++         */
++        bool order_later;
++        struct qpu_reg *waiting;
++
+         /* Whether we are in the process of spilling registers for
+          * register allocation
+          */
+@@ -1295,6 +1302,7 @@
+                                    nir_intrinsic_instr *instr);
+ 
+ void v3d_vir_to_qpu(struct v3d_compile *c, struct qpu_reg *temp_registers);
++void v3d_order_now(struct v3d_compile *c);
+ uint32_t v3d_qpu_schedule_instructions(struct v3d_compile *c);
+ void qpu_validate(struct v3d_compile *c);
+ struct qpu_reg *v3d_register_allocate(struct v3d_compile *c);
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -5249,6 +5249,7 @@
+                                  strategy, &strategies[strategy],
+                                  strategy == LADDER - 1);
+         p->probe_only = true;
++        p->order_later = true;
+         v3d_attempt_compile(p);
+         return p;
+ }
+@@ -5397,6 +5398,7 @@
+                                  * no-op until then.
+                                  */
+                                 c->max_tmu_spills = best_spill_fill_count;
++                                c->order_later = true;
+                                 v3d_attempt_compile(c);
+                         }
+                         candidates[num_candidates++] = c;
+@@ -5566,6 +5568,7 @@
+                                          LADDER, &strategies[LADDER], false);
+                 c->save_registers = true;
+                 c->max_tmu_spills = chosen->spills + chosen->fills;
++                c->order_later = true;
+                 v3d_attempt_compile(c);
+                 good_enough(c);
+                 candidates[num_candidates++] = c;
+@@ -5580,6 +5583,12 @@
+                         vir_compile_destroy(candidates[i]);
+         }
+ 
++        /* BroadcomV3D71: which one stays goes by what is put aside, which is known
++         * without the order of the instructions. To find that takes longer than all
++         * the rest: only this one gets it.
++         */
++        v3d_order_now(chosen);
++
+         return chosen;
+ }
+ 
+@@ -5784,6 +5793,7 @@
+          */
+         if (c->before)
+                 vir_free_instructions(c->before);
++        free(c->waiting);
+ 
+         ralloc_free(c);
+ }

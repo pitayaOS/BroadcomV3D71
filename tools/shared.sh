@@ -48,21 +48,21 @@ source=BroadcomV3D71MTLDriver/BroadcomV3D71Compiler.m; mkdir "$work/objects"
 lipo -thin arm64 -output "$work/given" build/given; codesign -f -s - "$work/given" 2> /dev/null; tool="$work/given" # (the plug-ins below are for arm64 alone)
 flags=(-isysroot "$(xcrun --sdk macosx --show-sdk-path)" -mmacosx-version-min=26.5 -arch arm64 -O1 -fobjc-arc -fmodules -w -I"$root/BroadcomV3D71" -I"$root/BroadcomV3D71MTLDriver/mesa" -I"$root/compiler" -I"$root/BroadcomV3D71MTLDriver")
 for f in BroadcomV3D71MTLDriver/*.[mc]; do [ "$f" = "$source" ] || printf '%s\0' "$f"; done | xargs -0 -P 4 -I{} sh -c 'f="$1"; shift; exec xcrun clang "$@" -c "$f" -o "$0/$(basename "$f").o"' "$work/objects" {} "${flags[@]}"
-mistakes=("none, and all has to be right|s/^//" "who owns a file is not looked at|s/return is->st_uid == owner \&\& /return /" "who may write a file is not looked at|s/ \&\& (is->st_mode \& (S_IWGRP | S_IWOTH)) == 0;/;/"
+mistakes=("who owns a file is not looked at|s/return is->st_uid == owner \&\& /return /" "who may write a file is not looked at|s/ \&\& (is->st_mode \& (S_IWGRP | S_IWOTH)) == 0;/;/"
           "links are followed to files|s/ | (owner != NULL ? O_NOFOLLOW : 0)//" "a link is taken for the folder|s/lstat(place.folder.fileSystemRepresentation, \&is)/stat(place.folder.fileSystemRepresentation, \&is)/"
           "where the folder lies is not looked at|s/ \&\& onlyFor(\&above, place.owner)//" "the files are not looked at at all|s/where == kShared ? \&root : NULL/NULL/"
           "WindowServer takes them|s/if (BroadcomV3D71IsWindowServer()) {/if (0) {/" "whoever it is writes there|s/if (geteuid() != place.owner || !liesWell(place) || /if (/"
           "the umask counts for files|s/if (mode != 0600 \&\& fchmod(to, mode) != 0)/if (0)/" "the umask counts for the folder|s/^            fchmod(made, 0755);//" "what is damaged there stays|s/if (readFile(\[sharedPlace().folder stringByAppendingPathComponent:file\], name, NO, \&root) == nil) {/if (access([sharedPlace().folder stringByAppendingPathComponent:file].fileSystemRepresentation, F_OK) != 0) {/"
           "what root had before stays with root|s/ \&\& geteuid() == root) {/ \&\& 0) {/" "the list of contents is not read there|s/joinedKinds(readFrom(kOwn, name, \"u\"), readFrom(kShared, name, \"u\"))/readFrom(kOwn, name, \"u\")/")
-one() { # <number>
-    local m="${mistakes[$1]}" w="$work/$1" code=0; mkdir "$w"; sed "${m#*|}" "$source" > "$w/${source##*/}"
-    [ "$1" = 0 ] || ! cmp -s "$source" "$w/${source##*/}" || { echo "shared: FAILED: the mistake is not in it: ${m%%|*}"; return; }
+one() { # <number>; none: the plug-in built in the same way without a mistake, which has to be right, or nothing that is noticed means anything
+    local m w="$work/$1" code=0; if [ "$1" = none ]; then m="nothing|s/^//"; else m="${mistakes[$1]}"; fi; mkdir "$w"; sed "${m#*|}" "$source" > "$w/${source##*/}"
+    [ "$1" = none ] || ! cmp -s "$source" "$w/${source##*/}" || { echo "shared: FAILED: the mistake is not in it: ${m%%|*}"; return; }
     cp -R build/BroadcomV3D71MTLDriver.bundle "$w/v.bundle"
     xcrun clang "${flags[@]}" -bundle -framework Foundation -framework Metal -framework IOKit -framework IOSurface -o "$w/v.bundle/Contents/MacOS/BroadcomV3D71MTLDriver" "$w/${source##*/}" "$work"/objects/*.o 2> "$w/notes" \
         || { echo "shared: FAILED: does not compile: ${m%%|*}: $(grep -m 1 error "$w/notes")"; return; }
     codesign -f -s - "$w/v.bundle" 2> /dev/null; try "$w/v.bundle" "$w/t" > "$w/said" 2>&1 || code=$?
-    if [ "$1" = 0 ]; then [ $code = 0 ] && echo "the plug-in built in this way is right" || echo "shared: FAILED: built in this way it is wrong without a mistake: $(grep -m 1 "FAILED: " "$w/said")"
+    if [ "$1" = none ]; then [ $code = 0 ] && echo "the plug-in built in this way is right" || echo "shared: FAILED: built in this way it is wrong without a mistake: $(grep -m 1 "FAILED: " "$w/said")"
     elif [ $code = 0 ]; then echo "shared: FAILED: not noticed: ${m%%|*}"; else echo "noticed: ${m%%|*}: $(grep -m 1 "FAILED: " "$w/said" | sed 's/^shared: FAILED: //' | cut -c1-140)"; fi
 }
-for ((i = 0; i < ${#mistakes[@]}; i += 4)); do for ((k = i; k < i + 4 && k < ${#mistakes[@]}; k++)); do one $k & done; wait; done | tee "$work/all"
-! grep -q FAILED "$work/all" && echo "shared: all $((${#mistakes[@]} - 1)) mistakes are noticed"
+{ one none; for ((i = 0; i < ${#mistakes[@]}; i += 4)); do for ((k = i; k < i + 4 && k < ${#mistakes[@]}; k++)); do one $k & done; wait; done; } | tee "$work/all"
+! grep -q FAILED "$work/all" && echo "shared: all ${#mistakes[@]} mistakes are noticed"
