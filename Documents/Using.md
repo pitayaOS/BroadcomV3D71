@@ -1,6 +1,6 @@
 # Using the driver
 
-This is for a Raspberry Pi 5 on which macOS 26.5 or 26.7.5 already starts. The [README](../README.md) says what that takes. [Building.md](Building.md) says how
+This is for a Raspberry Pi 5 on which macOS 26.5, 26.7.5 or 27.3.1 already starts. The [README](../README.md) says what that takes. [Building.md](Building.md) says how
 the driver is made. [Limits.md](Limits.md) says what it cannot do.
 
 ## Installing
@@ -18,7 +18,17 @@ the driver is made. [Limits.md](Limits.md) says what it cannot do.
    that protection is off, for example in Recovery. Before you replace the bundle, take the flag away with `chflags -R norestricted` and the same path.
 
 3. For Safari, put a second copy on the system's volume: [SystemVolume.md](SystemVolume.md).
-4. Restart, and look:
+4. Compile ahead what the setup of a new macOS cannot wait for, by a small program that macOS runs once at each start, as root. Install it as root, too:
+
+   ```sh
+   install -d -o root -g wheel -m 755 "/Library/Application Support/BroadcomV3D71Ahead"
+   install -o root -g wheel -m 755 BroadcomV3D71Ahead "/Library/Application Support/BroadcomV3D71Ahead/"
+   install -o root -g wheel -m 644 io.xcr.BroadcomV3D71Ahead.plist /Library/LaunchDaemons/
+   ```
+
+   Both files are in `build/pi/`. The folder has to be root's, too: whoever may write it could put another program there, which would then run as root. Without this program Setup Assistant
+   of macOS 27.3.1 can crash at the end, when a new user is made. It takes the shaders from macOS's own library on the Pi, and makes a difference only until they are compiled.
+5. Restart, and look:
 
    ```sh
    ioreg -l -w0 -rc BroadcomV3D71Accelerator | grep -E 'model|V3DSelfTest|V3DWorks'
@@ -34,6 +44,10 @@ meanwhile go on with the one that they began with. A program in a sandbox may dr
 
 A shader is compiled when a program first uses it, so an app can be slow the first time. The result is kept in the folder `BroadcomV3D71` in the user's cache
 folder (`getconf DARWIN_USER_CACHE_DIR`), which is cleaned up at 128 MB.
+
+What a program of root's compiles is also kept in `/Library/Application Support/BroadcomV3D71`, up to 64 MB, where the programs of all users look for it. WindowServer does not. A shader from
+there runs on the GPU for whoever uses it, so the folder and its files are used only if they and the folder around them belong to root and nobody else may write them. You can remove the folder
+at any time.
 
 ## What programs get
 

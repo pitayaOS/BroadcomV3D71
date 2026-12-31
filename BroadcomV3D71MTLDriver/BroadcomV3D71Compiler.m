@@ -1340,14 +1340,21 @@ static struct FileHead headOf(NSString *name, const void *bytes, size_t count)
     return head;
 }
 
+/// A file or folder of that user's that nobody else may write
+static BOOL onlyFor(const struct stat *is, uid_t owner)
+{
+    return is->st_uid == owner && (is->st_mode & (S_IWGRP | S_IWOTH)) == 0;
+}
+
 /// What writeKept() put into the file for that name. Nil: there is no such file, or it is not as it was written. A disk may lose a part of
 /// it, and anything may write into the folder. Programs with a wrong bit would go to the GPU, or end this process while a draw is written
 /// with them; and as WindowServer finds the same file at each start, nobody could log in any more. So nothing of a file is used before its
-/// digest is right. The caller makes the programs again and writes the file anew. `ours`: in the folder that this process writes into, too
-static NSData *readFile(NSString *file, NSString *name, BOOL ours)
+/// digest is right. The caller makes the programs again and writes the file anew. `ours`: in the folder that this process writes into, too.
+/// `owner`, unless NULL: only a file of this user's that nobody else may write, and no link: for one that has a digest too may have been made to do harm
+static NSData *readFile(NSString *file, NSString *name, BOOL ours, const uid_t *owner)
 {
     // (not to wait for what is no plain file)
-    const int from = file != nil ? open(file.fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
+    const int from = file != nil ? open(file.fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (owner != NULL ? O_NOFOLLOW : 0)) : -1;
     if (from < 0) {
         return nil;
     }
@@ -1355,6 +1362,7 @@ static NSData *readFile(NSString *file, NSString *name, BOOL ours)
     struct FileHead head;
     struct stat is;
     if (fstat(from, &is) == 0 && S_ISREG(is.st_mode) && is.st_size > (off_t)sizeof(head) && is.st_size <= kMostFileBytes
+        && (owner == NULL || onlyFor(&is, *owner))
         && read(from, &head, sizeof(head)) == (ssize_t)sizeof(head)) {
         const size_t count = (size_t)is.st_size - sizeof(head);
         bytes = [NSMutableData dataWithLength:count];
@@ -1403,29 +1411,114 @@ static NSString *folderOfGiven(void)
     return there;
 }
 
-/// The bytes of that name out of a folder: the process's own (`ours`), or that of what came with the plug-in. `kind`: what the file's name has behind .v3dc
-static NSData *readFrom(BOOL ours, NSString *name, const char *kind)
+// THE FOLDER OF ROOT'S PROGRAMS. Each user has a folder of kept programs, and a new user's is empty. So what a process of root's compiles goes into a second folder besides, which every
+// process may read: the setup of macOS shows its first pages as root and the last ones as the new user, with the same functions, and has no time to compile them twice.
+// Whoever writes a file there gives programs to the GPU in the name of whoever reads it: they see the memory that this process has for the GPU, and can hold the GPU up. No digest helps against
+// that, as anybody can make one. So the folder and each file have to be root's, and nobody else may write them; and the folder lies in one that is root's alone, or another user could make it
+// first (as in /Library/Caches). WindowServer does without: it has the pictures of all programs, and one that ends lets nobody log in.
+struct Shared {
+    NSString *folder;
+    uid_t owner; // root
+};
+
+/// V3DSHARED=<folder>:<user's number> in the environment, for tests, which are not root: root's processes do not look at it. And with V3DCACHE there is none else
+static struct Shared sharedPlace(void)
 {
-    NSString *folder = isNumbered(name) ? (ours ? folderOfKept() : folderOfGiven()) : nil;
-    return folder != nil ? readFile([NSString stringWithFormat:@"%@/%@.v3dc%s", folder, name, kind], name, ours) : nil;
+    static struct Shared place;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *said = geteuid() != 0 ? getenv("V3DSHARED") : NULL, *colon = said != NULL ? strrchr(said, ':') : NULL;
+        if (colon != NULL && colon != said) {
+            place = (struct Shared){[[NSString alloc] initWithBytes:said length:(NSUInteger)(colon - said) encoding:NSUTF8StringEncoding], (uid_t)strtoul(colon + 1, NULL, 10)};
+        } else if (said == NULL && getenv("V3DCACHE") == NULL) {
+            place = (struct Shared){@"/Library/Application Support/BroadcomV3D71", 0};
+        }
+        if (BroadcomV3D71IsWindowServer()) {
+            place.folder = nil;
+        }
+    });
+    return place;
 }
 
-/// The same from the first of the two that has it. `came`, unless NULL: with the plug-in, which needs no folder of its own
-static NSData *readKept(NSString *name, const char *kind, BOOL *came)
+/// Whether nobody else may put another folder in its place, or make it
+static BOOL liesWell(struct Shared place)
 {
-    NSData *bytes = readFrom(YES, name, kind);
-    if (bytes == nil && (bytes = readFrom(NO, name, kind)) != nil && came != NULL) {
-        *came = YES;
+    struct stat above;
+    return place.folder != nil && stat(place.folder.stringByDeletingLastPathComponent.fileSystemRepresentation, &above) == 0 && onlyFor(&above, place.owner);
+}
+
+/// Whether the folder is there and as it has to be, and so the one that it lies in
+static BOOL isShared(struct Shared place)
+{
+    struct stat is;
+    return liesWell(place) && lstat(place.folder.fileSystemRepresentation, &is) == 0 && S_ISDIR(is.st_mode) && onlyFor(&is, place.owner);
+}
+
+/// Root's programs, or nil. Looked for once a minute as long as they are not there: a process of root's may make the folder while this one runs
+static NSString *folderOfShared(void)
+{
+    static NSString *there;
+    static _Atomic uint64_t next;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    os_unfair_lock_lock(&lock);
+    const uint64_t now = there != nil ? 0 : clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (there == nil && now >= atomic_load(&next)) {
+        const struct Shared place = sharedPlace();
+        there = isShared(place) ? place.folder : nil;
+        atomic_store(&next, now + 60 * NSEC_PER_SEC);
+    }
+    NSString *const folder = there;
+    os_unfair_lock_unlock(&lock);
+    return folder;
+}
+
+static atomic_bool tookShared; // for the log
+
+static void noteShared(BroadcomV3D71Device *device)
+{
+    if (atomic_exchange(&tookShared, false)) {
+        noteOnce(device, [NSString stringWithFormat:@"programs that root has compiled are taken from %@", sharedPlace().folder]);
+    }
+}
+
+static void writeLater(size_t bytes, void (^write)(void));
+static void writeShared(NSString *file, NSString *name, NSData *bytes);
+
+enum Place { kOwn, kGiven, kShared };
+/// The bytes of that name out of a folder: the process's own, that of what came with the plug-in, or root's. `kind`: what the file's name has behind .v3dc
+static NSData *readFrom(enum Place where, NSString *name, const char *kind)
+{
+    NSString *folder = !isNumbered(name) ? nil : where == kOwn ? folderOfKept() : where == kGiven ? folderOfGiven() : folderOfShared();
+    const uid_t root = sharedPlace().owner;
+    NSData *const bytes = folder != nil ? readFile([NSString stringWithFormat:@"%@/%@.v3dc%s", folder, name, kind], name, where == kOwn, where == kShared ? &root : NULL) : nil;
+    if (bytes != nil && where == kShared) {
+        atomic_store(&tookShared, true);
+    } else if (bytes != nil && where == kOwn && sharedPlace().folder != nil && geteuid() == root) {
+        // root has it from a time when there was no such folder, or somebody has emptied that, or the file there is damaged
+        NSString *const file = [NSString stringWithFormat:@"%@.v3dc%s", name, kind];
+        if (readFile([sharedPlace().folder stringByAppendingPathComponent:file], name, NO, &root) == nil) {
+            writeLater(bytes.length, ^{ writeShared(file, name, bytes); });
+        }
     }
     return bytes;
 }
 
-enum From { kNowhere, kMemory, kFolder, kPlugin };
-/// The bytes of a name for which `right` says YES: what the process has in its memory, in its own folder, or what came with the plug-in. A file that is damaged, or of something else, is passed over
+/// The same from the first of them that has it. `came`, unless NULL: with the plug-in, which needs no folder of its own
+static NSData *readKept(NSString *name, const char *kind, BOOL *came)
+{
+    NSData *bytes = readFrom(kOwn, name, kind);
+    if (bytes == nil && (bytes = readFrom(kGiven, name, kind)) != nil && came != NULL) {
+        *came = YES;
+    }
+    return bytes ?: readFrom(kShared, name, kind);
+}
+
+enum From { kNowhere, kMemory, kFolder, kPlugin, kRoot };
+/// The bytes of a name for which `right` says YES: what the process has in its memory, in its own folder, what came with the plug-in, or what root has compiled. A file that is damaged, or of something else, is passed over
 static NSData *elsewhere(NSString *name, enum From *from, BOOL (^right)(NSData *bytes))
 {
-    for (enum From where = kMemory; where <= kPlugin; where++) {
-        NSData *bytes = where == kMemory ? keptBytes(name) : readFrom(where == kFolder, name, "");
+    for (enum From where = kMemory; where <= kRoot; where++) {
+        NSData *bytes = where == kMemory ? keptBytes(name) : readFrom(where == kFolder ? kOwn : where == kPlugin ? kGiven : kShared, name, "");
         if (bytes != nil && right(bytes)) {
             *from = where;
             return bytes;
@@ -1533,7 +1626,7 @@ static void cleanKeptOnce(void)
 
 /// The file, whole or not there at all: under another name first. Not by NSData, which calls fsync(): a program whose sandbox refuses that
 /// call kept none. A file that a power cut has damaged is noticed by whoever reads it.
-static BOOL writeWhole(NSString *file, NSData *bytes, NSError **error)
+static BOOL writeWhole(NSString *file, NSData *bytes, mode_t mode, NSError **error)
 {
     static atomic_uint count;
     NSString *aside = [NSString stringWithFormat:@"%@.%d-%u.new", file, getpid(), atomic_fetch_add(&count, 1)];
@@ -1543,6 +1636,9 @@ static BOOL writeWhole(NSString *file, NSData *bytes, NSError **error)
     if (to < 0) {
         failed = errno;
     } else {
+        if (mode != 0600 && fchmod(to, mode) != 0) { // (whatever this process's umask is)
+            failed = errno;
+        }
         const char *next = bytes.bytes;
         for (size_t left = bytes.length; left != 0 && failed == 0;) {
             const ssize_t written = write(to, next, left);
@@ -1705,7 +1801,7 @@ static NSString *keepTold(NSString *name, NSData *bytes, int picture, NSString *
     if (has + wanted > most && wanted <= most) { // (a little more goes than has to, so that the next need not look again)
         has = cleanTold(folder, MIN(most - wanted, most / 4 * 3), 0);
     }
-    const BOOL fits = has >= 0 && has + wanted <= most, wrote = fits && writeWhole(file, bytes, &error);
+    const BOOL fits = has >= 0 && has + wanted <= most, wrote = fits && writeWhole(file, bytes, 0600, &error);
     has += wrote ? wanted : 0;
     const off_t there = has;
     os_unfair_lock_unlock(&lock);
@@ -1755,6 +1851,46 @@ void BroadcomV3D71TakeOldToldAway(void)
 
 #pragma mark Programs in the folder
 
+static NSData *joinedKinds(NSData *first, NSData *second);
+
+enum { kMostShared = 64 << 20 };
+/// By a process of root's: the same file into the folder that all may read (struct Shared), which it makes if there is none. Whatever is wrong with that folder, the programs are in the process's own.
+/// Not on a volume in memory, as macOS's installer and the page for FileVault's password have one: there it would only take memory. Nor numbers of single draws (.v3dcn)
+static void writeShared(NSString *file, NSString *name, NSData *bytes)
+{
+    const struct Shared place = sharedPlace();
+    struct statfs volume;
+    if (geteuid() != place.owner || !liesWell(place) || [file hasSuffix:@"n"]
+        || statfs(place.folder.stringByDeletingLastPathComponent.fileSystemRepresentation, &volume) != 0 || strcmp(volume.f_fstypename, "tmpfs") == 0) {
+        return;
+    }
+    const char *path = place.folder.fileSystemRepresentation;
+    if (mkdir(path, 0755) == 0) {
+        const int made = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (made >= 0) {
+            fchmod(made, 0755); // (whatever this process's umask is)
+            close(made);
+        }
+    }
+    if (!isShared(place)) {
+        return;
+    }
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * (int64_t)NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ // as cleanKeptOnce()
+            @autoreleasepool {
+                cleanKept(place.folder, kMostShared);
+            }
+        });
+    });
+    NSString *const to = [place.folder stringByAppendingPathComponent:file.lastPathComponent];
+    NSData *const all = [file hasSuffix:@"u"] ? joinedKinds(bytes, readFile(to, name, NO, &place.owner)) : bytes; // (another program of root's has its kinds there)
+    const struct FileHead head = headOf(name, all.bytes, all.length);
+    NSMutableData *whole = [NSMutableData dataWithBytes:&head length:sizeof(head)];
+    [whole appendData:all];
+    writeWhole(to, whole, 0644, NULL);
+}
+
 /// NO: the folder does not take it. (What a compiler has made that is another than the names say is written nowhere: load() has said so)
 static BOOL writeKept(NSString *file, NSString *name, NSData *bytes, NSError **error)
 {
@@ -1762,10 +1898,11 @@ static BOOL writeKept(NSString *file, NSString *name, NSData *bytes, NSError **e
         return YES;
     }
     cleanKeptOnce();
+    writeShared(file, name, bytes);
     const struct FileHead head = headOf(name, bytes.bytes, bytes.length);
     NSMutableData *whole = [NSMutableData dataWithBytes:&head length:sizeof(head)];
     [whole appendData:bytes];
-    return writeWhole(file, whole, error);
+    return writeWhole(file, whole, 0600, error);
 }
 
 /// The same, and the log says if the folder does not take it. (By the folder's name: by the file's each program would be a sentence of its own)
@@ -1788,12 +1925,12 @@ static _Atomic size_t waiting; // bytes that are held until they are written
 enum { kMostWaiting = 32 << 20 };
 
 /// With a folder named to keep programs in, a program that ends waits for what is being compiled and written: a tool that has drawn its frames
-/// with the small programs would else never leave the large one there
+/// with the small programs would else never leave the large one there. V3DENDS=now: it does not, for tests of a program that waits by itself
 static void waitsAtTheEnd(void)
 {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        if (getenv("V3DCACHE") != NULL && folderOfKept() != nil) {
+        if (getenv("V3DCACHE") != NULL && getenv("V3DENDS") == NULL && folderOfKept() != nil) {
             atexit_b(^{
                 while (atomic_load(&compiling) > 0) {
                     usleep(10000);
@@ -1819,6 +1956,10 @@ static void writeLater(size_t bytes, void (^write)(void))
     waitsAtTheEnd();
     atomic_fetch_add(&compiling, 1);
     dispatch_async(writer, ^{
+        const char *const late = getenv("V3DWRITESLATE"); // =<milliseconds> before each file, for tests of what a program does that ends: a busy disk
+        if (late != NULL) {
+            usleep((useconds_t)atoi(late) * 1000);
+        }
         @autoreleasepool {
             write();
         }
@@ -1827,7 +1968,7 @@ static void writeLater(size_t bytes, void (^write)(void))
     });
 }
 
-/// For tests, which count files: when this comes back, all is written that was to be by now
+/// For tests, which count files, and for BroadcomV3D71Ahead, which ends behind it: when this comes back, all is written that was to be by now
 void BroadcomV3D71AllIsWritten(void)
 {
     while (atomic_load(&compiling) > 0) {
@@ -1929,8 +2070,8 @@ static NSData *kindsOf(NSString *name, BOOL anew)
     if (known != nil && !anew) {
         return known;
     }
-    NSData *const own = readFrom(YES, name, "u");
-    return addKinds(name, known == nil ? joinedKinds(own, readFrom(NO, name, "u")) : own);
+    NSData *const own = joinedKinds(readFrom(kOwn, name, "u"), readFrom(kShared, name, "u"));
+    return addKinds(name, known == nil ? joinedKinds(own, readFrom(kGiven, name, "u")) : own);
 }
 
 #pragma mark Functions as read
@@ -1977,7 +2118,7 @@ static void keepFunction(const uint64_t given[2], const void *data, size_t count
 /// Once the compiler is loaded, its number known, and there is a folder: whichever of these comes last
 static void keepFunctionsInFolder(void)
 {
-    if (atomic_load(&loaded) == kThere + 1 && keepFunctions != NULL && made != NULL && !atomic_load(&otherSources) && (folderOfKept() != nil || folderOfGiven() != nil)) {
+    if (atomic_load(&loaded) == kThere + 1 && keepFunctions != NULL && made != NULL && !atomic_load(&otherSources) && (folderOfKept() != nil || folderOfGiven() != nil || folderOfShared() != nil)) {
         keepFunctions(findFunction, keepFunction);
     }
 }
@@ -2259,7 +2400,7 @@ static void ask(enum Asked kind, NSString *name, NSArray<id<MTLFunction>> *funct
     const struct FileHead sum = headOf(name, bytes.bytes, bytes.length);
     NSMutableData *whole = [NSMutableData dataWithBytes:&sum length:sizeof(sum)];
     [whole appendData:bytes];
-    writeWhole(file, whole, NULL);
+    writeWhole(file, whole, 0600, NULL);
 }
 
 /// A function as such a file has it: what is asked of one here
@@ -2322,7 +2463,7 @@ static const struct v3dc_pipeline *compile(BroadcomV3D71Device *device, id<MTLFu
 NSString *BroadcomV3D71MakeAsked(BroadcomV3D71Device *device, NSString *file, BOOL *made)
 {
     *made = NO;
-    NSData *all = readFile(file, file.lastPathComponent.stringByDeletingPathExtension, NO);
+    NSData *all = readFile(file, file.lastPathComponent.stringByDeletingPathExtension, NO, NULL);
     struct AskedHead head;
     if (all.length < sizeof(head)) {
         return nil;
@@ -2478,6 +2619,7 @@ BOOL BroadcomV3D71Keys(BroadcomV3D71Device *device, id<MTLFunction> fragment, st
         return NO;
     }
     bytes = keptBytes(name) ?: readKept(name, "k", NULL);
+    noteShared(device);
     BOOL fresh = NO;
     if (!keysIn(bytes, keys)
         && (bytes = ofBefore("k", ^(const uint8_t *making) { return nameOfKeys(making, same); }, ^BOOL(NSData *found) { return keysIn(found, keys) && keys->error[0] == 0 && BroadcomV3D71SoundKeys(keys); })) != nil) {
@@ -2599,7 +2741,7 @@ static void writeWanted(BroadcomV3D71Device *device, NSString *name, NSData *byt
             return;
         }
         // (what is there is read again: another process may have added to it. If two write at the same moment one kind is lost, and its program is made once more)
-        NSData *const there = readFrom(YES, kinds, "u"), *const all = joinedKinds(kind, there);
+        NSData *const there = readFrom(kOwn, kinds, "u"), *const all = joinedKinds(kind, there);
         if (![all isEqual:there]) {
             writeOrSay(device, [fileOf(kinds) stringByAppendingString:@"u"], kinds, all);
         }
@@ -2804,7 +2946,8 @@ static const struct v3dc_pipeline *compile(BroadcomV3D71Device *device, id<MTLFu
         if (from != kMemory) {
             keepBytes(name, bytes);
             noteOnce(device, [NSString stringWithFormat:@"the programs for %@ and %@ %@", vertex.name, fragment.name,
-                                                       from == kPlugin ? @"came with the plug-in" : @"are from the folder of kept ones"]);
+                                                       from == kPlugin ? @"came with the plug-in" : from == kRoot ? @"are root's" : @"are from the folder of kept ones"]);
+            noteShared(device);
         }
         compareWithFresh(ready, vertexBitcode, fragmentBitcode, &options, device);
         return ready;
@@ -3020,7 +3163,8 @@ const struct v3dc_kernel *BroadcomV3D71CompileKernel(BroadcomV3D71Device *device
     if (ready != NULL && from != kMemory) {
         keepBytes(name, bytes);
         noteOnce(device, [NSString stringWithFormat:@"the kernel %@ %@", function.name,
-                                                   from == kPlugin ? @"came with the plug-in" : @"is from the folder of kept programs"]);
+                                                   from == kPlugin ? @"came with the plug-in" : from == kRoot ? @"is root's" : @"is from the folder of kept programs"]);
+        noteShared(device);
     }
     // What a making before this one has made: no rule that there is (enum v3dc_rule) is about kernels, so it is what this one makes
     for (uint32_t i = 0; ready == NULL && made != NULL && i < made->before_count; i++) {
@@ -3245,7 +3389,7 @@ void BroadcomV3D71KeptFor(BroadcomV3D71Device *device, const struct v3dc_pipelin
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ // (a file of some KB; and the first pictures after a login are slower without it)
         @autoreleasepool {
             NSString *const name = nameOfNumbers(whole);
-            NSData *const file = name != nil ? readFrom(YES, name, "n") : nil;
+            NSData *const file = name != nil ? readFrom(kOwn, name, "n") : nil;
             struct v3dc_pipeline *const own = file != nil ? programsOf(whole) : NULL;
             struct NumbersHead head;
             uint32_t count = 0;
@@ -3279,7 +3423,7 @@ void BroadcomV3D71KeepNumbers(BroadcomV3D71Device *device, const struct v3dc_pip
     }
     writeLater(whole.length + fresh.length, ^{
         NSString *const name = nameOfNumbers(whole);
-        NSData *const there = name != nil ? readFrom(YES, name, "n") : nil;
+        NSData *const there = name != nil ? readFrom(kOwn, name, "n") : nil;
         if (name == nil) {
             return;
         }

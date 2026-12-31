@@ -1,12 +1,12 @@
 # BroadcomV3D71
 
-BroadcomV3D71 lets macOS 26.5 and 26.7.5 draw with the GPU of the Raspberry Pi 5, Broadcom's V3D 7.1. Programs get a Metal device, and the desktop, OpenGL and OpenCL run on the GPU. Safari draws web pages with the GPU only if a second copy of the plug-in is on the system volume, which a sealed system does not allow. Firefox needs no second copy.
+BroadcomV3D71 lets macOS 26.5, 26.7.5 and 27.3.1 draw with the GPU of the Raspberry Pi 5, Broadcom's V3D 7.1. Programs get a Metal device, and the desktop, OpenGL and OpenCL run on the GPU. Safari draws web pages with the GPU only if a second copy of the plug-in is on the system volume, which a sealed system does not allow. Firefox needs no second copy.
 
 It has three parts: a kernel extension that runs the GPU, a Metal plug-in that macOS loads into every program that uses Metal, and a compiler that turns Metal's shaders into programs for the GPU, with [Mesa](https://mesa3d.org)'s V3D compiler behind it.
 
 ## What you need
 
-- a Raspberry Pi 5 that starts macOS 26.5 (build 25F71) or 26.7.5 (build 25G450): with [planckBoot](https://github.com/pitayaOS/planckBoot), [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), which passes the driver's requests for the GPU's clock on to the firmware, and [device trees](https://github.com/pitayaOS/DeviceTrees), which have the GPU's node
+- a Raspberry Pi 5 that starts macOS 26.5 (build 25F71), 26.7.5 (build 25G450) or 27.3.1 (build 26C91): with [planckBoot](https://github.com/pitayaOS/planckBoot), [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), which passes the driver's requests for the GPU's clock on to the firmware, and [device trees](https://github.com/pitayaOS/DeviceTrees), which have the GPU's node
 - drivers for storage ([BroadcomBCM2712](https://github.com/pitayaOS/BroadcomBCM2712), [RP1](https://github.com/pitayaOS/RP1)) and for the display
 - a kernel collection with the kernel extension in it, see [Building.md](Documents/Building.md)
 
@@ -24,6 +24,7 @@ tools/llvm.sh                 # fetches and builds LLVM's reader of bitcode
 tools/mesa-plugin.sh          # Mesa's compiler for the plug-in
 LLVM=none tools/compiler.sh   # the shader compiler
 tools/build-plugin.sh         # the plug-in: build/pi/BroadcomV3D71MTLDriver.bundle
+tools/build-ahead.sh          # a program that compiles ahead for macOS's setup
 tools/build-kext.sh           # the kernel extension: build/BroadcomV3D71.kext
 ```
 

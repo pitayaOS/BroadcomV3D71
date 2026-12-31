@@ -42,6 +42,7 @@ Keep this order. Only the last step stands alone. Mesa and LLVM have to be built
 | `tools/mesa-plugin.sh` | Mesa's compiler as static libraries for the plug-in, in `build/mesa/plugin` | |
 | `tools/compiler.sh` | The shader compiler: `build/compiler/libBroadcomV3D71Compiler.dylib`, and the developers' tool `build/airc` | `LLVM=none tools/compiler.sh` works without Homebrew's LLVM and leaves `build/airc` out |
 | `tools/build-plugin.sh` | The plug-in twice, and the test programs, in `build/` | See below |
+| `tools/build-ahead.sh` | `build/pi/BroadcomV3D71Ahead`, a small program that compiles some of macOS's shaders ahead, and its file for `launchd` | [Using.md](Using.md#installing) says what it is for |
 | `tools/build-kext.sh` | The kernel extension, `build/BroadcomV3D71.kext` | `tools/build-kext.sh release` makes one in `build/release/`. It has fewer log lines |
 
 `tools/build-plugin.sh` makes two bundles of the same name:

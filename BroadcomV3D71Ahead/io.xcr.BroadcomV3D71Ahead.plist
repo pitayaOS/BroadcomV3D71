@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Copyright 2026 Alex Garcia. SPDX-License-Identifier: Apache-2.0 -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.xcr.BroadcomV3D71Ahead</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Application Support/BroadcomV3D71Ahead/BroadcomV3D71Ahead</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>Nice</key>
+	<integer>5</integer>
+	<key>LowPriorityIO</key>
+	<true/>
+</dict>
+</plist>

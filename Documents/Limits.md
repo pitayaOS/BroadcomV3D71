@@ -44,7 +44,7 @@ These may draw or calculate wrongly, or fail:
 
 ## macOS
 
-- The driver is for macOS 26.5 (build 25F71). It also runs on 26.7.5 (25G450). With other versions it is not known whether it works.
+- The driver is for macOS 26.5 (build 25F71). It also runs on 26.7.5 (25G450) and 27.3.1 (26C91). With other versions it is not known whether it works.
 - Installing macOS 26.7.5 over itself left the plug-in in `/Library/GPUBundles`. If another update takes it away, the processor draws the desktop, slowly, until you install the plug-in again; see [Using.md](Using.md#installing).
 - On a system whose volume is sealed, Safari and other programs that show web pages with WebKit draw them without the GPU: the second copy of the plug-in cannot be put there, see [SystemVolume.md](SystemVolume.md).
 - Restart the Pi after you have replaced the driver: until then a program in a sandbox may draw nothing new unless you start it again.
