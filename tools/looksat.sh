@@ -7,6 +7,7 @@
 set -euo pipefail
 soft="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; cd "$(dirname "$0")/.."
 work="$(mktemp -d "${TMPDIR:-/tmp}/looksat.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
 xcrun clang -O1 -fobjc-arc -fmodules -Wall -framework Foundation -framework Metal -o "$work/looksat" tools/looksat.m
 export V3DSTALE=5a V3DBUNDLE="${V3DBUNDLE:-$PWD/build/BroadcomV3D71MTLDriver.bundle}"
 code=0

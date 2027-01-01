@@ -10,8 +10,8 @@ codesign -f -s - -i io.xcr.BroadcomV3D71Ahead "$out" 2> /dev/null; cp BroadcomV3
 [ "${1:-}" = test ] || exit 0
 [ -f build/soft/soft.dylib ] || { echo "ahead: FAILED: no V3D in software: tools/soft/build.sh"; exit 1; }
 work="$(mktemp -d "${TMPDIR:-/tmp}/ahead.XXXXXX")"; trap 'rm -rf "$work"' EXIT; mkdir -m 755 "$work/library"; mkdir "$work/root" "$work/new"
-# As launchd starts it, nobody waits for the plug-in's files but the program itself (V3DENDS=now), and the disk is busy (V3DWRITESLATE)
-run() { env V3DLOG=1 V3DENDS=now V3DWRITESLATE=200 V3DBUNDLE="$PWD/build/BroadcomV3D71MTLDriver.bundle" V3DCACHE="$work/$1" V3DSHARED="$work/library/ours:$(id -u)" \
+# As launchd starts it, nobody waits for the plug-in's files but the program itself (V3DNOWAIT=1), and the disk is busy (V3DWRITESLATE)
+run() { env V3DLOG=1 V3DNOWAIT=1 V3DWRITESLATE=200 V3DBUNDLE="$PWD/build/BroadcomV3D71MTLDriver.bundle" V3DCACHE="$work/$1" V3DSHARED="$work/library/ours:$(id -u)" \
     perl -e '$ENV{DYLD_INSERT_LIBRARIES} = shift; alarm 100; exec @ARGV' "$PWD/build/soft/soft.dylib" "$PWD/$out" 2>&1; }
 first="$(run root)" || { echo "ahead: FAILED: $(tail -2 <<< "$first")"; exit 1; }
 if grep -q "does not have the text" <<< "$first"; then echo "ahead: this Mac's macOS does not have the text: nothing to compare"; exit 0; fi
@@ -25,6 +25,6 @@ echo "ahead: and a new user compiles nothing"
 sed 's/^                written();$//' BroadcomV3D71Ahead/BroadcomV3D71Ahead.m > "$work/hasty.m"; ! cmp -s "$work/hasty.m" BroadcomV3D71Ahead/BroadcomV3D71Ahead.m || { echo "ahead: FAILED: the mistake is not in it"; exit 1; }
 xcrun clang -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -mmacosx-version-min=26.5 -arch arm64 -O2 -fobjc-arc -fmodules -w -framework Foundation -framework Metal -o "$work/hasty" "$work/hasty.m"
 files="$(find "$work/library/ours" -type f | wc -l | tr -d ' ')"; rm -rf "$work/library/ours" "$work/root"; mkdir "$work/root"; out="$work/hasty"; case "$out" in /*) ;; *) out="$PWD/$out";; esac
-env V3DENDS=now V3DWRITESLATE=200 V3DBUNDLE="$PWD/build/BroadcomV3D71MTLDriver.bundle" V3DCACHE="$work/root" V3DSHARED="$work/library/ours:$(id -u)" perl -e '$ENV{DYLD_INSERT_LIBRARIES} = shift; alarm 100; exec @ARGV' "$PWD/build/soft/soft.dylib" "$out" > /dev/null 2>&1 || true
+env V3DNOWAIT=1 V3DWRITESLATE=200 V3DBUNDLE="$PWD/build/BroadcomV3D71MTLDriver.bundle" V3DCACHE="$work/root" V3DSHARED="$work/library/ours:$(id -u)" perl -e '$ENV{DYLD_INSERT_LIBRARIES} = shift; alarm 100; exec @ARGV' "$PWD/build/soft/soft.dylib" "$out" > /dev/null 2>&1 || true
 left="$(find "$work/library/ours" -type f ! -name '*.new' 2>/dev/null | wc -l | tr -d ' ')"
 [ "$left" -lt "$files" ] && echo "ahead: without its wait it leaves $left of $files files" || { echo "ahead: FAILED: without its wait it leaves all files, too: this test does not see whether it waits"; exit 1; }

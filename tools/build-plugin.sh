@@ -82,6 +82,8 @@ lipo -info "$out/Contents/MacOS/BroadcomV3D71MTLDriver"
 pi=build/pi/BroadcomV3D71MTLDriver.bundle; rm -rf "$pi"; mkdir -p build/pi; cp -R "$out" "$pi"
 libraries=(); [ ! -d "$pi/Contents/Frameworks" ] || libraries=("$pi"/Contents/Frameworks/*.dylib) # (none without the compiler)
 /usr/bin/python3 -I tools/plainreturns.py --pi "$pi/Contents/MacOS/BroadcomV3D71MTLDriver" ${libraries[@]+"${libraries[@]}"}
+# The linker names the folder that this was built in, for a debugger on the Mac that built it: not on a Pi, where it says nothing but somebody's name. The code and the UUID stay as they are
+xcrun strip -S "$pi/Contents/MacOS/BroadcomV3D71MTLDriver" 2>&1 | { grep -v "changes being made to the file will invalidate the code signature" || true; }
 codesign --force --sign - ${libraries[@]+"${libraries[@]}"} "$pi" 2>&1 | sed 's/^/  /'
 # For mtlprobe: Core Animation's general pair of functions as it hands them to the device, packed as a library. Apple's code: it
 # stays in build/. Without it mtlprobe leaves that test out.

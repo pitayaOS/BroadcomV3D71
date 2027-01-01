@@ -322,6 +322,7 @@ kern_return_t BroadcomV3D71RunOnGPU(BroadcomV3D71Device *device, uint32_t select
     const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     const kern_return_t called = IOConnectCallStructMethod(device.connection, selector, job, bytes, result, &size);
     const uint64_t until = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    BroadcomV3D71CountsOwnJob();
     if (called == KERN_SUCCESS && isTimed(selector, job, result)) {
         BroadcomV3D71JobTook(until - from, result->binMicroseconds + result->renderMicroseconds);
     }

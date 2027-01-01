@@ -7,6 +7,7 @@
 #import "BroadcomV3D71Compiler.h"
 #import "BroadcomV3D71Device.h"
 #import "BroadcomV3D71Memory.h"
+#import <IOKit/IOKitLib.h>
 #import <malloc/malloc.h>
 #import <os/lock.h>
 #import <stdatomic.h>
@@ -23,6 +24,7 @@ enum {
     kOften = 4,           // so many dispatches,
     kMuch = 50000,        // and so many microseconds of the GPU's, before a second program is made. Again after it had to go: four times as much each time
     kMuchMore = 32,       // and as many more for each of its instructions: a long program takes long to compile
+    kMuchAside = 5000,    // and instead of that so many, if the general program puts values aside: such a kernel is compiled in many ways, 6 to 10 s on a Pi for 1,300 instructions (a convolution of 32 by 32 channels)
     kTooMany = 256,       // sets that went for others without one of them having come to that: the arguments change all the time, and nobody looks for
     kRest = 10,           // seconds
     kTried = 20000,       // microseconds that a second program ran, when it is compared with the general one
@@ -35,7 +37,6 @@ static NSMutableArray<BroadcomV3D71KnownArguments *> *all; // that have a second
 static uint64_t allBytes;
 static _Atomic uint64_t made, used, thrown;
 static _Atomic BOOL ends;
-static _Atomic int making;
 
 BOOL BroadcomV3D71KnowsArguments(void)
 {
@@ -60,38 +61,189 @@ BOOL BroadcomV3D71KnowsAtOnce(void)
     return now;
 }
 
-/// One after the other, below all that a person waits for
-static dispatch_queue_t makers(void)
+/// Two lines of work, each one after the other: beside, below all that a person waits for; and behind, below all else
+static struct Makers {
+    dispatch_queue_t queue;
+    _Atomic int making; // now: 0 or 1
+    _Atomic int asked;  // and with all that waits for its turn
+} beside, behind;
+static volatile bool stops; // for the compiler, which looks there now and then
+
+static dispatch_queue_t queueOf(struct Makers *makers)
 {
-    static dispatch_queue_t queue;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        queue = dispatch_queue_create("BroadcomV3D71 known arguments", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
-        // A process that ends takes the compiler's own things away: not while it works, but for 5 s at most. What is waited for is a block behind that work in its queue: so macOS gives the queue the rank of
-        // whoever waits (tools/lends.sh). Asked again and again whether it is done, a thread of this queue's rank got a sixteenth of a processor when all were busy
+        beside.queue = dispatch_queue_create("BroadcomV3D71 known arguments", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+        behind.queue = dispatch_queue_create("BroadcomV3D71 long kernels", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0));
+        // A process that ends takes the compiler's own things away: not while it works, but for 5 s at most. It gives up soon what it has begun. What is waited for is a block behind that work in its queue: so
+        // macOS gives the queue the rank of whoever waits (tools/lends.sh). Asked again and again whether it is done, a thread of this queue's rank got a sixteenth of a processor when all were busy
+        const pid_t own = getpid();
         atexit_b(^{
+            if (getpid() != own) { // (a process that came of this one by fork() has no threads that work, and no queues)
+                return;
+            }
             atomic_store(&ends, YES);
-            if (atomic_load(&making) > 0) {
-                const dispatch_block_t last = dispatch_block_create(0, ^{});
-                dispatch_async(queue, last);
-                dispatch_block_wait(last, dispatch_time(DISPATCH_TIME_NOW, 5 * (int64_t)NSEC_PER_SEC));
+            stops = true;
+            struct Makers *const both[] = {&beside, &behind};
+            const dispatch_time_t until = dispatch_time(DISPATCH_TIME_NOW, 5 * (int64_t)NSEC_PER_SEC);
+            for (int k = 0; k < 2; k++) {
+                if (atomic_load(&both[k]->making) > 0) {
+                    const dispatch_block_t last = dispatch_block_create(0, ^{});
+                    dispatch_async(both[k]->queue, last);
+                    dispatch_block_wait(last, until);
+                }
             }
         });
     });
-    return queue;
+    return makers->queue;
+}
+
+enum {
+    kWork = 10000000,     // nanoseconds at a time,
+    kRestMs = 40,         // and so many milliseconds of rest after them while somebody draws
+    kLooks = 20000000,    // ns from one look at the kext's number to the next,
+    kSame = 900000000,    // and none for so long after a new one: it says one once a second. The sooner that is seen, the better it is known how many of its jobs are our own
+    kDraws = 20,          // jobs of others from one number to the next: a window that moves makes hundreds, a clock that goes on a few
+    kStays = 2500000000,  // ns for which that is taken to go on
+    kFirst = 1500000000,
+};
+static _Atomic uint64_t ownJobs;
+static _Atomic int waits; // for what is made behind: then there is no rest
+
+void BroadcomV3D71CountsOwnJob(void)
+{
+    atomic_fetch_add_explicit(&ownJobs, 1, memory_order_relaxed);
+}
+
+/// Of the one thread that works behind
+static struct Resting {
+    io_registry_entry_t service;
+    uint64_t since, looked, drawnUntil, jobs, newAt;
+    uint64_t own, ownBefore; // our jobs at the last look; and at the last one before the kext said `jobs`, so at most those
+    BOOL knows;              // there has been a new number since the first look: what that counts from nobody knows
+    int always; // milliseconds, by V3DRESTS, or -1
+    uint32_t rested;
+    BOOL blind; // at the last look the kext said no number
+} resting = {.always = -1};
+
+/// Whether others than this process have the GPU draw. Nobody says so, as in a sandbox that does not let it ask: then yes
+static BOOL othersDraw(uint64_t now)
+{
+    if (resting.service == IO_OBJECT_NULL) {
+        return NO; // (no kext: tools)
+    }
+    if (now - resting.looked >= kLooks && (now - resting.newAt >= kSame || now - resting.looked >= kStays)) {
+        if (now - resting.looked >= kStays) { // the first look, or the first one for long: what was then says nothing, and until the next number this is careful
+            resting.knows = NO;
+            resting.jobs = UINT64_MAX;
+            resting.drawnUntil = now + kFirst;
+        }
+        resting.looked = now;
+        NSDictionary *const all = CFBridgingRelease(IORegistryEntryCreateCFProperty(resting.service, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0));
+        NSNumber *const said = [all isKindOfClass:NSDictionary.class] ? all[@"V3DJobs"] : nil;
+        resting.blind = ![said isKindOfClass:NSNumber.class];
+        if (resting.blind) {
+            resting.drawnUntil = now + kStays;
+        } else {
+            const uint64_t jobs = said.unsignedLongLongValue, own = BroadcomV3D71IsWindowServer() ? 0 : atomic_load_explicit(&ownJobs, memory_order_relaxed); // (it is the one that is not to wait)
+            if (resting.jobs == UINT64_MAX) {
+                resting.jobs = jobs; // (said at any time before)
+            } else if (jobs != resting.jobs) {
+                // The kext counted some time between the last look and this one. So as many as this may be our own, and what is more is others': a program that computes does not rest for itself
+                const uint64_t ours = own - resting.ownBefore;
+                if (resting.knows && jobs - resting.jobs > ours + kDraws) {
+                    resting.drawnUntil = now + kStays;
+                }
+                resting.jobs = jobs;
+                resting.ownBefore = resting.own;
+                resting.newAt = now;
+                resting.knows = YES;
+            }
+            resting.own = own;
+        }
+    }
+    return now < resting.drawnUntil;
+}
+
+static void breath(void)
+{
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now - resting.since < kWork) {
+        return;
+    }
+    const int rest = resting.always >= 0 ? resting.always : othersDraw(now) ? kRestMs : 0;
+    if (rest != 0 && !stops && atomic_load_explicit(&waits, memory_order_relaxed) == 0) {
+        usleep((useconds_t)rest * 1000);
+        resting.rested += (uint32_t)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - now) / 1000000);
+    }
+    resting.since = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+const char *BroadcomV3D71WhyItRested(void)
+{
+    return resting.always >= 0 ? "as V3DRESTS says" : resting.blind ? "as the kext does not say whether others draw" : "as others drew, or as that was not known yet";
+}
+
+uint32_t BroadcomV3D71HasRested(void)
+{
+    return resting.rested;
+}
+
+static void makes(struct Makers *makers, qos_class_t rank, dispatch_block_t work)
+{
+    atomic_fetch_add(&makers->asked, 1);
+    const dispatch_block_t turn = ^{
+        atomic_fetch_add(&makers->making, 1);
+        if (!atomic_load(&ends)) {
+            BroadcomV3D71StopsWith(&stops);
+            resting.since = makers == &behind ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : resting.since;
+            BroadcomV3D71BreathesWith(makers == &behind ? breath : NULL);
+            @autoreleasepool {
+                work();
+            }
+            BroadcomV3D71BreathesWith(NULL);
+            BroadcomV3D71StopsWith(NULL);
+        }
+        atomic_fetch_sub(&makers->making, 1);
+        atomic_fetch_sub(&makers->asked, 1);
+    };
+    dispatch_async(queueOf(makers), rank == QOS_CLASS_UNSPECIFIED ? turn : dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, rank, 0, turn));
 }
 
 void BroadcomV3D71MakesBeside(dispatch_block_t work)
 {
-    dispatch_async(makers(), ^{
-        atomic_fetch_add(&making, 1);
-        if (!atomic_load(&ends)) {
-            @autoreleasepool {
-                work();
-            }
+    makes(&beside, QOS_CLASS_UNSPECIFIED, work);
+}
+
+void BroadcomV3D71MakesBehind(io_registry_entry_t service, dispatch_block_t work)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *const said = getenv("V3DRESTS");
+        resting.always = said != NULL ? atoi(said) : -1;
+        resting.service = service; // (there is one kext, and it stays as long as the process; the device that said so may not)
+        if (service != IO_OBJECT_NULL) {
+            IOObjectRetain(service);
         }
-        atomic_fetch_sub(&making, 1);
     });
+    makes(&behind, QOS_CLASS_UNSPECIFIED, work);
+}
+
+void BroadcomV3D71MakesBehindFirst(dispatch_block_t work)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ makes(&behind, QOS_CLASS_UTILITY, work); });
+}
+
+void BroadcomV3D71WaitsForBehind(void)
+{
+    atomic_fetch_add(&waits, 1);
+    do { // (a full program asks for the best one, which comes behind this block)
+        const dispatch_block_t last = dispatch_block_create(0, ^{});
+        dispatch_async(queueOf(&behind), last);
+        dispatch_block_wait(last, DISPATCH_TIME_FOREVER);
+    } while (atomic_load(&behind.asked) > 0 && !atomic_load(&ends));
+    atomic_fetch_sub(&waits, 1);
 }
 
 @interface BroadcomV3D71KnownSets ()
@@ -112,7 +264,8 @@ void BroadcomV3D71MakesBeside(dispatch_block_t work)
     uint32_t _times, _gone;                 // dispatches; how often its program had to go, for others or as it seemed slower, without having paid for itself
     uint64_t _took[2], _threads[2];         // by the general program, by the second one
     BOOL _tried;
-    uint32_t _instructions;                 // of the general program
+    uint32_t _instructions;                 // of the general program,
+    BOOL _aside;                            // which puts values aside
     uint32_t _most[3];                      // the most threadgroups that a dispatch had so far, which the second program counts on
     BOOL _anyGroups;                        // it does not, after a dispatch had more than that
     struct BroadcomV3D71Again _again;       // there was no memory for the second program
@@ -147,7 +300,7 @@ void BroadcomV3D71MakesBeside(dispatch_block_t work)
 /// What a second program costs, in microseconds
 - (uint64_t)cost __attribute__((objc_direct))
 {
-    return kMuch + _instructions * (uint64_t)kMuchMore;
+    return kMuch + _instructions * (uint64_t)(_aside ? kMuchAside : kMuchMore);
 }
 
 /// Microseconds of the GPU's before a second program is made
@@ -277,6 +430,7 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
     struct v3dc_kernel_options _options;
     __weak BroadcomV3D71KernelProgram *_general;
     uint32_t _instructions;
+    BOOL _aside;
     __weak id _keeper;
     os_unfair_lock _lock;                                // of what follows
     NSMutableArray<BroadcomV3D71KnownArguments *> *_all;
@@ -295,6 +449,7 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
         _options = *options;
         _general = general;
         _instructions = general->kernel->program.instructions;
+        _aside = general->kernel->program.spill_bytes != 0;
         _keeper = keeper;
         _lock = OS_UNFAIR_LOCK_INIT;
         _all = [NSMutableArray array];
@@ -453,6 +608,7 @@ static void leave(BroadcomV3D71KnownArguments *set, BroadcomV3D71KernelProgram *
         set->_count = count;
         set->_sum = sum;
         set->_instructions = _instructions;
+        set->_aside = _aside;
         NSMutableData *copy = [NSMutableData dataWithLength:bytes];
         uint8_t *to = copy.mutableBytes;
         for (uint32_t i = 0; i < count; i++) {

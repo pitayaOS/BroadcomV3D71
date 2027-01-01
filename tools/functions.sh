@@ -19,6 +19,7 @@ set -euo pipefail; cd "$(dirname "$0")/.."
 [ -n "${HERE:-}${SIM:-}${SOFT:-}${PI:-}" ] || SIM=1
 [ -n "${HERE:-}${SIM:-}${SOFT:-}" ] || . tools/pi.sh
 work="${1:-$(mktemp -d "${TMPDIR:-/tmp}/functions.XXXXXX")}"
+[ -n "${1:-}" ] || trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/reference" "$work/jobs"; find "$work/jobs" -name 'compute-*' -print0 | xargs -0 rm -f # too many for one call
 python3 tools/functions.py make "$work"
 compile() {

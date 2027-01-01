@@ -4644,6 +4644,8 @@ same_barriers(nir_shader *s)
 
 /* A way that a kernel has been compiled in, with all that is known of it behind compile(): the one that stays is often not the last one, and is not made again then */
 struct way {
+	bool there;
+	bool whole_loops, rounds_in_groups; /* what is asked of its NIR, which is gone */
 	struct { unsigned own; uint8_t rounds; bool plain, streams, rows, apart; } by; /* (`rows` makes no difference to a plain one, and is false there) */
 	struct air_function function;
 	struct compiled cs;
@@ -4668,7 +4670,6 @@ static void
 forget_way(struct way *w)
 {
 	drop(&w->cs);
-	ralloc_free(w->function.nir);
 	memset(w, 0, sizeof(*w));
 }
 
@@ -4714,9 +4715,13 @@ v3dc_kernel_create(const void *bitcode, size_t bytes, const struct v3dc_kernel_o
 	uint32_t far = 0, second_bytes = 0;
 	unsigned own = 0;
 	float spared = 0; /* (likely_time() takes all lookups for equally long) */
-	bool changed = false, could_stream = false, small_places = false, together = false, made = false;
+	bool changed = false, could_stream = false, small_places = false, together = false, made = false, whole_loops = false, rounds_in_groups = false;
 	struct way *ways = calloc(WAYS + 1, sizeof(*ways)), *const now = ways != NULL ? &ways[WAYS] : NULL; /* (without memory for them each is made again) */
 again:
+	if (v3d_stopped()) {
+		snprintf(out->error, sizeof(out->error), "the kernel is given up");
+		goto done;
+	}
 	if (ways != NULL) {
 		memset(now, 0, sizeof(*now));
 		now->by.own = most_own;
@@ -4726,14 +4731,14 @@ again:
 		now->by.rows = rows && !plain;
 		now->by.apart = kernel.apart;
 		for (unsigned k = 0; k < WAYS; k++) {
-			if (ways[k].function.nir != NULL && same_way(&ways[k], now)) {
+			if (ways[k].there && same_way(&ways[k], now)) {
 				*now = ways[k];
 				memset(&ways[k], 0, sizeof(ways[k]));
 				break;
 			}
 		}
 	}
-	const bool there = ways != NULL && now->function.nir != NULL;
+	const bool there = ways != NULL && now->there;
 	if (there) {
 		function = now->function;
 		cs = now->cs;
@@ -4878,7 +4883,12 @@ again:
 		NIR_PASS(_, function.nir, leave_out_zeros);
 	together = same_barriers(function.nir); /* (compile() changes it) */
 	lookups = lookups_of(function.nir);
+	function.nir->not_if_long = (options->allowed & V3DC_NOT_IF_LONG) != 0;
 	made = compile(compiler, &key, function.nir, &compile_options, "kernel", &cs, out->error);
+	if (function.nir->is_long) {
+		snprintf(out->error, sizeof(out->error), "%s", V3DC_IS_LONG);
+		goto done;
+	}
 have:
 	if (there) {
 		ahead = now->ahead;
@@ -4893,7 +4903,12 @@ have:
 		could_stream = now->could_stream;
 		small_places = now->small_places;
 		together = now->together;
+		whole_loops = now->whole_loops;
+		rounds_in_groups = now->rounds_in_groups;
 		made = true;
+	} else {
+		whole_loops = function.nir->whole_loops != 0;
+		rounds_in_groups = function.nir->rounds_in_groups != 0;
 	}
 	const bool aside = !made || cs.data->spill_size != 0;
 	const bool wide = own != 0 && made && cs.data->threads < 4; /* with less that is kept there may be registers for four threads */
@@ -4914,8 +4929,8 @@ have:
 			goto afresh;
 		}
 		if (aside && !plain) {
-			if (rounds != 1 && (function.nir->whole_loops != 0 || function.nir->rounds_in_groups != 0) && (options->allowed & V3DC_ROUNDS_AS_WRITTEN) == 0 && (!made || cs.bytes < 4000 * 8)) {
-				rounds = rounds == 0 && function.nir->whole_loops != 0 ? 4 : rounds == 2 ? 1 : 2;
+			if (rounds != 1 && (whole_loops || rounds_in_groups) && (options->allowed & V3DC_ROUNDS_AS_WRITTEN) == 0 && (!made || cs.bytes < 4000 * 8)) {
+				rounds = rounds == 0 && whole_loops ? 4 : rounds == 2 ? 1 : 2;
 				goto afresh;
 			}
 			if (!second) {
@@ -4985,7 +5000,7 @@ afresh:
 				const struct way *w = &ways[k];
 				const bool is_best = w->by.plain == best_plain && w->by.rounds == best_rounds && w->by.own == best_own && best < INFINITY;
 				const bool is_with_rows = both && w->by.plain == with_rows.plain && w->by.rounds == with_rows.rounds && w->by.own == with_rows.own && w->by.streams == with_rows.streams;
-				if (w->function.nir == NULL) {
+				if (!w->there) {
 					place = &ways[k];
 					break;
 				}
@@ -4993,8 +5008,13 @@ afresh:
 					place = &ways[k];
 			}
 			if (place != NULL) {
-				if (place->function.nir != NULL)
+				if (place->there)
 					forget_way(place);
+				ralloc_free(function.nir); /* (of a way that was there already it is gone) */
+				function.nir = NULL;
+				now->there = true;
+				now->whole_loops = whole_loops;
+				now->rounds_in_groups = rounds_in_groups;
 				now->function = function;
 				now->cs = cs;
 				now->ahead = ahead;
@@ -5066,7 +5086,7 @@ afresh:
 	out->offsets = small_places ? function.offsets : 0;
 done:
 	for (unsigned k = 0; k < WAYS && ways != NULL; k++) {
-		if (ways[k].function.nir != NULL)
+		if (ways[k].there)
 			forget_way(&ways[k]);
 	}
 	free(ways);
@@ -5074,6 +5094,18 @@ done:
 		ralloc_free(function.nir);
 	drop(&cs);
 	return out;
+}
+
+void
+v3dc_stops_with(const volatile bool *stop)
+{
+	v3d_stop = stop;
+}
+
+void
+v3dc_breathes_with(void (*breath)(void))
+{
+	nir_breath = breath;
 }
 
 void

@@ -48,6 +48,18 @@ enum {
 
 @end
 
+static _Atomic uint64_t firstOnes, fullOnes, fullTaken;
+static _Atomic int64_t bestToCome;
+
+/// For tests: kernels that had a first program, those for which another one took its place, how often a dispatch took that, and best ones that are still to be made
+void BroadcomV3D71SoonCounts(uint64_t counts[4])
+{
+    counts[0] = atomic_load(&firstOnes);
+    counts[1] = atomic_load(&fullOnes);
+    counts[3] = (uint64_t)atomic_load(&bestToCome);
+    counts[2] = atomic_load(&fullTaken);
+}
+
 /// In the place of a program that is not there yet, or was not to be had for a reason that may pass; and the program as soon as it is there
 @interface BroadcomV3D71NoKernelYet : NSObject {
 @public
@@ -383,6 +395,14 @@ static uint32_t sideOfBlock(NSUInteger pixels)
     if (program == nil) {
         return nil;
     }
+    // (without memory for the full one, the one that was there soon goes on)
+    if (atomic_load_explicit(&program->isFull, memory_order_acquire) && [self intoMemory:program->full]) {
+        atomic_fetch_add_explicit(&fullTaken, 1, memory_order_relaxed);
+        if (!atomic_exchange_explicit(&program->saidFull, YES, memory_order_relaxed)) {
+            [_device note:[NSString stringWithFormat:@"the kernel %@ goes on with its full program", _descriptor.computeFunction.name]];
+        }
+        return program->full;
+    }
     // Into the GPU's memory at its first dispatch, or at a later one if there was none: what was compiled stays
     if (![self intoMemory:program]) {
         [_device say:[NSString stringWithFormat:@"no memory for the program of the kernel %@: its dispatches are left out until there is",
@@ -503,6 +523,65 @@ static uint32_t sideOfBlock(NSUInteger pixels)
     }
 }
 
+/// No function of a mesh pipeline: its jobs have more to them than one program
+- (void)knows:(BroadcomV3D71KernelProgram *)program options:(const struct v3dc_kernel_options *)options __attribute__((objc_direct))
+{
+    if (program->kernel->buffers != 0 && _descriptor.computeFunction.functionType == MTLFunctionTypeKernel && BroadcomV3D71KnowsArguments()) {
+        program->known = [[BroadcomV3D71KnownSets alloc] initWithDevice:_device function:_descriptor.computeFunction options:options general:program keeper:self];
+    }
+}
+
+/// Whether one may take the other's place between two dispatches: what the program that uses it can ask for, and what the pipeline has found out by the first (-simplify:), is the same, and so is the way that
+/// both have gone: by another one the last digits of floats may be others (as_it_is() in compiler/pipeline.c)
+static BOOL areAlike(const struct v3dc_kernel *a, const struct v3dc_kernel *b)
+{
+    return a->width == b->width && a->hardware == b->hardware && a->images == b->images && a->block_bytes == b->block_bytes && a->textures.elsewhere == b->textures.elsewhere
+        && a->shared_bytes - a->second_bytes == b->shared_bytes - b->second_bytes && a->threadgroup_buffers == b->threadgroup_buffers && a->prints == b->prints
+        && a->plain == b->plain && a->apart == b->apart && a->rounds == b->rounds;
+}
+
+- (void)rested:(uint32_t)milliseconds __attribute__((objc_direct))
+{
+    if (milliseconds != 0) {
+        [_device note:[NSString stringWithFormat:@"the kernel %@ rested %u ms while a better program was made, %s", _descriptor.computeFunction.name, milliseconds, BroadcomV3D71WhyItRested()]];
+    }
+}
+
+/// In a thread of its own, behind all else: the quickest program that leaves the same bits as the first one, which it replaces (`options` point to what this pipeline has)
+- (void)makeFullOf:(BroadcomV3D71KernelProgram *)program options:(struct v3dc_kernel_options)options __attribute__((objc_direct))
+{
+    const uint32_t rested = BroadcomV3D71HasRested();
+    const struct v3dc_kernel *kernel = BroadcomV3D71CompileKernelAlike(_device, _descriptor.computeFunction, &options);
+    [self rested:BroadcomV3D71HasRested() - rested];
+    BroadcomV3D71KernelProgram *const full = [BroadcomV3D71KernelProgram new];
+    full->kernel = kernel;
+    if (kernel != NULL && areAlike(program->kernel, kernel)) {
+        [self knows:full options:&options];
+        // It begins with jobs as large as the other's are now, or would be
+        const uint32_t both[2] = {atomic_load(&program->threadsAtOnce[0]), atomic_load(&program->threadsAtOnce[1])};
+        for (int k = 0; k < 2; k++) {
+            atomic_store(&full->threadsAtOnce[k], both[k]);
+        }
+        atomic_store(&full->tooLongAt, atomic_load(&program->tooLongAt));
+        atomic_store(&full->mostAtOnce, atomic_load(&program->mostAtOnce));
+        program->full = full;
+        atomic_fetch_add(&fullOnes, 1);
+        atomic_store_explicit(&program->isFull, YES, memory_order_release);
+    } else if (kernel != NULL) {
+        [_device say:[NSString stringWithFormat:@"the kernel %@ stays with its first program in this process: the other one is of another shape", _descriptor.computeFunction.name]];
+    }
+}
+
+/// For the next pipeline that asks, in this process or another one: it is kept. Once for all pipelines of the kernel, and behind the full programs of all others, for which somebody computes now
+- (void)makeBestWith:(struct v3dc_kernel_options)options __attribute__((objc_direct))
+{
+    const uint32_t rested = BroadcomV3D71HasRested();
+    const struct v3dc_kernel *kernel = BroadcomV3D71CompileKernel(_device, _descriptor.computeFunction, &options, NULL);
+    [self rested:BroadcomV3D71HasRested() - rested];
+    BroadcomV3D71FreeKernel(kernel);
+    atomic_fetch_sub(&bestToCome, 1);
+}
+
 /// Nil: it does not compile. `never`: nor will it later
 - (BroadcomV3D71KernelProgram *)makeProgram:(const struct Wanted *)key never:(BOOL *)never
 {
@@ -517,7 +596,10 @@ static uint32_t sideOfBlock(NSUInteger pixels)
     memcpy(options.block, key->block, sizeof(options.block));
     BROADCOMV3D71_LOOKING(looking, _descriptor.binaryArchives);
     const uint64_t began = BroadcomV3D71PerfWanted() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
-    const struct v3dc_kernel *kernel = BroadcomV3D71CompileKernel(_device, _descriptor.computeFunction, &options, never);
+    // (a mesh pipeline puts its programs together with others when it is made)
+    enum BroadcomV3D71Soon soon = kBroadcomV3D71IsBest;
+    const BOOL plain = _descriptor.computeFunction.functionType == MTLFunctionTypeKernel;
+    const struct v3dc_kernel *kernel = BroadcomV3D71CompileKernelSoon(_device, _descriptor.computeFunction, &options, never, plain ? &soon : NULL);
     if (began != 0 && kernel != NULL) { // (a program that tries several sizes and keeps the quickest has this in the first time of each)
         [_device note:[NSString stringWithFormat:@"v3dperf: made %@ of %u x %u x %u%s in %.1f ms: %u instructions, %u at once, allowed %u%s", _descriptor.computeFunction.name,
                                                  key->size[0], key->size[1], key->size[2], key->cut != 0 ? ", cut" : "", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1e6,
@@ -528,9 +610,36 @@ static uint32_t sideOfBlock(NSUInteger pixels)
     if (kernel != NULL) {
         program = [BroadcomV3D71KernelProgram new];
         program->kernel = kernel;
-        // (no function of a mesh pipeline: its jobs have more to them than one program)
-        if (kernel->buffers != 0 && _descriptor.computeFunction.functionType == MTLFunctionTypeKernel && BroadcomV3D71KnowsArguments()) {
-            program->known = [[BroadcomV3D71KnownSets alloc] initWithDevice:_device function:_descriptor.computeFunction options:&options general:program keeper:self];
+        if (soon != kBroadcomV3D71IsBest) {
+            atomic_fetch_add(&firstOnes, soon == kBroadcomV3D71IsFirst);
+            BroadcomV3D71Device *const device = _device;
+            BroadcomV3D71MakesBehindFirst(^{ BroadcomV3D71LoadsCompiler(device); });
+            const BOOL mine = BroadcomV3D71AsksForBest(_device, _descriptor.computeFunction, &options);
+            atomic_fetch_add(&bestToCome, mine);
+            const dispatch_block_t best = ^{ BroadcomV3D71MakesBehind(device.acceleratorPort, ^{ [self makeBestWith:options]; }); };
+            if (soon == kBroadcomV3D71IsFull) {
+                [self knows:program options:&options];
+                if (mine) {
+                    best();
+                }
+            } else if (mine) {
+                BroadcomV3D71MakesBehind(_device.acceleratorPort, ^{
+                    [self makeFullOf:program options:options];
+                    best();
+                });
+            } else { // (another pipeline has it made before this one's turn comes; and if this one is gone by then, nobody needs it, nor the memory of its program)
+                __weak BroadcomV3D71ComputePipelineState *const me = self;
+                __weak BroadcomV3D71KernelProgram *const its = program;
+                BroadcomV3D71MakesBehind(_device.acceleratorPort, ^{
+                    BroadcomV3D71ComputePipelineState *const still = me;
+                    BroadcomV3D71KernelProgram *const there = its;
+                    if (still != nil && there != nil) {
+                        [still makeFullOf:there options:options];
+                    }
+                });
+            }
+        } else {
+            [self knows:program options:&options];
         }
     } else if (key->mixing.must != 0) {
         [_device say:[NSString stringWithFormat:@"the kernel %@ has no program for a sampler that takes the least or the greatest of the pixels, or a bicubic mix "

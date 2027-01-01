@@ -7,6 +7,7 @@
 # Needs tools/build-plugin.sh and tools/qpu-run.sh.
 set -euo pipefail; cd "$(dirname "$0")/.."
 work="${1:-$(mktemp -d "${TMPDIR:-/tmp}/parts.XXXXXX")}"; mkdir -p "$work/reference"
+[ -n "${1:-}" ] || trap 'rm -rf "$work"' EXIT
 build/parts --system "$work" > "$work/shapes.txt"
 base=0x8000000; patch=7
 if [ -n "${PI:-}" ]; then

@@ -53,6 +53,8 @@ BOOL BroadcomV3D71Pretends(BroadcomV3D71Device *device);
 
 /// The kext, or IO_OBJECT_NULL
 @property (readonly, nonatomic) io_connect_t connection;
+/// The kext's service, which Metal asks for too; 0: there is none
+@property (readonly, nonatomic) io_registry_entry_t acceleratorPort;
 
 /// To the kernel's log, which the serial console shows, if the kext was started with v3dlog=1; and to the system's log. For what is wrong or
 /// missing: a line holds the machine up for as long as the serial console takes for it, 14 ms for 160 characters at 115,200 baud.

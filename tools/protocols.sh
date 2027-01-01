@@ -8,6 +8,7 @@
 set -euo pipefail
 soft="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; cd "$(dirname "$0")/.."; root="$PWD"
 work="${2:-$(mktemp -d "${TMPDIR:-/tmp}/protocols.XXXXXX")}"; part="${3:-}"; mkdir -p "$work"; work="$(cd "$work" && pwd)"
+[ -n "${2:-}" ] || trap 'rm -rf "$work"' EXIT
 sdk="$(xcrun --sdk macosx --show-sdk-path)"; headers="$sdk/System/Library/Frameworks/Metal.framework/Headers"
 xcrun clang -extract-api -x objective-c-header --product-name=Metal -isysroot "$sdk" -target arm64-apple-macos26.5 -fmodules "$headers"/*.h -o "$work/api.json"
 python3 -I tools/protocols.py list "$work/api.json" "$headers" "$work/protocols.inc"

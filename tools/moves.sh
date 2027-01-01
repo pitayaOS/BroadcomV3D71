@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.." || exit 1; soft="$PWD/${1:-build/soft/soft.dylib}"; [ -f
 xcrun metal -mmacosx-version-min=26.0 -o build/moves/moves.metallib tools/moves.metal && xcrun clang -arch arm64 -mmacosx-version-min=26.0 -fobjc-arc -fmodules -Wall -Wextra -Werror \
     -framework Metal -framework IOSurface -framework Foundation -o build/moves/moves tools/moves.m || { echo "moves: FAILED: not built"; exit 1; }
 told="$(mktemp -d "${TMPDIR:-/tmp}/moves.XXXXXX")" || exit 1
+trap 'rm -rf "$told"' EXIT
 # <what> <copies by the unit at least, or =so many> <ok or FAILED> <V3DSOFTMOVES> <V3DMOVES> <moves' arguments>
 one() {
     local out units; out="$(env V3DSOFTMOVES="$4" V3DMOVES="$5" V3DLOG=1 V3DCACHE= V3DBUNDLE="$PWD/build/BroadcomV3D71MTLDriver.bundle" DYLD_INSERT_LIBRARIES="$soft" build/moves/moves "${@:6}" 2>&1)"

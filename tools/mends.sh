@@ -7,6 +7,7 @@
 # SOFT=<soft.dylib> V3DBUNDLE=<bundle>: with the V3D in software, on a Mac.
 set -uo pipefail; cd "$(dirname "$0")" || exit 2
 work="$(mktemp -d /tmp/mends.XXXXXX)"; bad=0; groups="${1:-12}"
+trap 'rm -rf "$work"' EXIT
 apart="V3DCOPIED=0 V3DJOINED=0 V3DWAITS=0" one="V3DCOPIED=2 V3DJOINED=1 V3DWAITS=3" owed="V3DROWS=2 V3DSTRAIGHT=2"
 try() { # <name> <what it shows> <settings> <program> <argument>...: ends it after three minutes. (perl is the system's, which loses DYLD_INSERT_LIBRARIES: so it is set in there)
     local name="$1" shows="$2" code set; read -r -a set <<< "$3"; shift 3

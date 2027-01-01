@@ -6,6 +6,7 @@
 set -euo pipefail
 soft="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; cd "$(dirname "$0")/.."
 work="$(mktemp -d "${TMPDIR:-/tmp}/dropped.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
 xcrun clang -O1 -fobjc-arc -fmodules -Wall -framework Foundation -framework Metal -framework IOSurface -o "$work/dropped" tools/dropped.m
 one() { # <name> <setting>... (perl is the system's, which loses DYLD_INSERT_LIBRARIES: so it is set in there)
     local name="$1" code=0; shift

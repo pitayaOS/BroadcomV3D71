@@ -5,7 +5,7 @@
 # compiler.sh: build/airc, the translator of Metal's shader functions with Mesa's compiler behind it, as a program for this Mac.
 # Needs Mesa as tools/shaders.sh leaves it in build/mesa, and an LLVM whose bitcode reader takes Metal's modules: Homebrew's (llvm).
 # LLVM: the folder of another one; "none": without build/airc, for a Mac that has no such LLVM. The plug-in's own needs none of it.
-# tools/profile-flags.sh: with a profile, if tools/profile.sh has put one to use. PROFILE=make: only build/compiler/plugin-counted's library.
+# tools/profile-flags.sh: with the profile that comes with the project, or none (PROFILE=none). PROFILE=make: only build/compiler/plugin-counted's library.
 set -euo pipefail; cd "$(dirname "$0")/.."; root="$PWD"; . tools/profile-flags.sh
 llvm="${LLVM:-/opt/homebrew/opt/llvm}"
 files=(ahead air arguments between carried columns counters exact fetching fold imageblocks known lanes32 links matrices mesh narrow commands tables_function mixing moving old onememory own_bytes own_words pipeline printing regions roots rows same sharing still stitch tables_constant tiledata trips lasting turns unpack unset webs widths zeros) # compiler/*.c, all but airc.c
@@ -63,7 +63,7 @@ if [ -f "$mesa/flags" ] && [ -f "$out/lib/libLLVMBitReader.a" ]; then
     echo "$into/airc: $(lipo -archs "$into/airc")"
     # The compiler as the plug-in loads it: a library that shows nothing but pipeline.h's functions, so that its LLVM and the
     # one in Metal's own frameworks never meet. tools/build-plugin.sh puts it into the bundle.
-    printf '%s\n' _v3dc_pipeline_create _v3dc_pipeline_free _v3dc_function_keys _v3dc_patches _v3dc_keep_functions _v3dc_kernel_create _v3dc_kernel_check _v3dc_kernel_width _v3dc_kernel_free _v3dc_kernel_dispatch _v3dc_unpack _v3dc_stitching _v3dc_with_layout _v3dc_description _v3dc_most_threads _v3dc_mesh_says > "$into/exports"
+    printf '%s\n' _v3dc_pipeline_create _v3dc_pipeline_free _v3dc_function_keys _v3dc_patches _v3dc_keep_functions _v3dc_kernel_create _v3dc_stops_with _v3dc_breathes_with _v3dc_kernel_check _v3dc_kernel_width _v3dc_kernel_free _v3dc_kernel_dispatch _v3dc_unpack _v3dc_stitching _v3dc_with_layout _v3dc_description _v3dc_most_threads _v3dc_mesh_says > "$into/exports"
     # and what it says of itself: by which making of programs, of which sources and with which profile it is (struct v3dc_made)
     echo "$library is of the making $(/usr/bin/python3 -I tools/made.py write "$into/made.c" "$(sed -n 's#.*/\([0-9a-f]*\)\.profdata$#\1#p' <<< "${profile[0]:-}")")"
     xcrun clang "${arch[@]}" -O2 -Icompiler -c "$into/made.c" -o "$into/made.o"

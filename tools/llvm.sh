@@ -5,7 +5,7 @@
 # llvm.sh: LLVM's reader of bitcode as static libraries for arm64e and arm64, in build/llvm/out/lib: what the plug-in links to read
 # Metal's shader functions in macOS on the Pi, where Homebrew's LLVM (arm64 only, a dynamic library) cannot go. Fetches LLVM's
 # sources the first time. Only the libraries behind llvm-c/BitReader.h and Core.h: no targets, no tools.
-# tools/profile-flags.sh: with a profile, if tools/profile.sh has put one to use.
+# tools/profile-flags.sh: with the profile that comes with the project, or none (PROFILE=none).
 set -euo pipefail; cd "$(dirname "$0")/.."; root="$PWD"; version=23.1.7; . tools/profile-flags.sh
 mkdir -p build/llvm; cd build/llvm
 sum=dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c    # as Homebrew's formula for this version has it

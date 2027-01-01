@@ -53,6 +53,10 @@ Keep this order. Only the last step stands alone. Mesa and LLVM have to be built
 
 If the shader compiler was not built, the script says "no compiler in the bundle". Such a plug-in loads but draws nothing.
 
+The shader compiler is built with a profile, `compiler/profile/*.profdata`: counts of how often its own functions, Mesa's and LLVM's run while they compile this project's test shaders. With it
+large shaders compile about a seventh faster, and the programs are the same. `PROFILE=none` before each script builds without it, and so do the scripts by themselves, with a note, if your clang
+cannot read the file. `tools/profile.sh` makes a new one.
+
 If `compiler/mesa.patch` has changed since Mesa was built, the scripts stop and say so. Then remove `build/mesa/src` and begin again with
 `tools/shaders.sh`.
 
@@ -80,7 +84,7 @@ A kernel collection contains Apple's code: do not publish one.
 
 Without them each user's programs compile a shader when it is first used and keep the result. A bundle can also come with programs that are already
 compiled. `tools/given.sh` makes them from what a running system has asked for with the start argument `v3dasked=1`; the comments at the top of the
-script describe the steps. Without a compiler profile, run it as `PROFILE=none tools/given.sh make <folder>`. They fit every compiler that makes the same programs, whoever built it and where. They are made from Apple's shaders, so such a
+script describe the steps. With a compiler that was built without the profile, run it as `PROFILE=none tools/given.sh make <folder>`. They fit every compiler that makes the same programs, whoever built it and where. They are made from Apple's shaders, so such a
 bundle is not for publishing.
 
 Kept programs have in their names which sources of the compiler made them. After a change of the compiler, `tools/made.sh <the bundle that others use>`

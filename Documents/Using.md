@@ -42,8 +42,10 @@ program that loads it: nobody but root may be able to change its folder.
 Kernel extension and plug-in should come from one build; both copies of the plug-in must. Before you replace a bundle, remove the old one. The desktop and most programs that run
 meanwhile go on with the one that they began with. A program in a sandbox may draw nothing new until you start it again.
 
-A shader is compiled when a program first uses it, so an app can be slow the first time. The result is kept in the folder `BroadcomV3D71` in the user's cache
-folder (`getconf DARWIN_USER_CACHE_DIR`), which is cleaned up at 128 MB.
+A shader is compiled when a program first uses it, so an app can be slow the first time. A compute shader that takes long to compile, as those of large neural
+networks do, begins with a version that is made quickly and runs slower; a faster one is made behind it and takes over by itself, later while something else
+draws, and the fastest one is there when the app is started again. The result is kept in the folder `BroadcomV3D71` in the user's cache folder (`getconf
+DARWIN_USER_CACHE_DIR`), which is cleaned up at 128 MB.
 
 What a program of root's compiles is also kept in `/Library/Application Support/BroadcomV3D71`, up to 64 MB, where the programs of all users look for it. WindowServer does not. A shader from
 there runs on the GPU for whoever uses it, so the folder and its files are used only if they and the folder around them belong to root and nobody else may write them. You can remove the folder
@@ -93,6 +95,7 @@ into the machine's boot arguments; `sysctl kern.bootargs` shows those in force.
 | `v3dcopied=0` | on | The copy of a picture from which the GPU samples is always written, and not only if somebody samples it |
 | `v3dframe=0` | on | A job always covers the whole picture, also if its drawings end before the picture does |
 | `v3dknown=0` | on | No second shader is made for numbers that stay the same from picture to picture, such as a film's colour curves |
+| `v3dquick=0` | on | No compute shader begins with a quickly made version: a program waits until the fastest one is made |
 | `v3dlog=1`, `2` | 0 | Copies what the plug-in reports to the kernel's log: 1 what is refused or failed, 2 every line. A kernel extension built with `release` copies nothing |
 | `pilog=1` or `log-v3d=1` | all lines | The kernel extension logs only errors and two lines at the start. Only if it was built beside `../Shared` |
 

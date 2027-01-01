@@ -6,7 +6,7 @@
 # plug-in links. tools/shaders.sh has to have fetched Mesa (build/mesa/src); its own build there (out) is for this Mac's tools, with
 # Mesa's assertions on. Here they are off: an assertion would end the program that draws, which may be WindowServer.
 # Mesa's build asks the preprocessor things, which takes one architecture at a time: two builds, joined with lipo.
-# tools/profile-flags.sh: with a profile, if tools/profile.sh has put one to use.
+# tools/profile-flags.sh: with the profile that comes with the project, or none (PROFILE=none).
 set -euo pipefail; cd "$(dirname "$0")/.."; root="$PWD"; . tools/profile-flags.sh
 [ -d build/mesa/src ] || { echo "mesa-plugin.sh: run tools/shaders.sh first: Mesa is not there" >&2; exit 1; }
 # Its source must have the changes of compiler/mesa.patch as it is: a fault that they mend would else be in the libraries without a word

@@ -7,6 +7,7 @@
 set -u; cd "$(dirname "$0")/.." || exit 1
 soft="${1:-build/soft/soft.dylib}"; case "$soft" in /*) ;; *) soft="$PWD/$soft";; esac
 out="$(mktemp -d "${TMPDIR:-/tmp}/inrows.XXXXXX")" || exit 1; mkdir "$out/mac" "$out/110" "$out/010" "$out/17"
+trap 'rm -rf "$out"' EXIT
 xcrun clang -fobjc-arc -fmodules -O1 -Wall -Wextra -Werror -mmacosx-version-min=26.0 -framework Metal -framework Foundation -o "$out/inrows" tools/inrows.m || exit 1
 "$out/inrows" "$out/mac" > "$out/mac.txt" 2> "$out/mac.err" & # (Apple's own, which is a control and nothing more)
 one() { V3DINROWS="$1" V3DPATCH="$2" V3DPERF=1 V3DPERFEACH=1 V3DLOG=1 V3DCACHE= V3DBUNDLE="$PWD/build/BroadcomV3D71MTLDriver.bundle" DYLD_INSERT_LIBRARIES="$soft" "$out/inrows" "$out/$1$2" > "$out/$1$2.txt" 2> "$out/$1$2.err"; }

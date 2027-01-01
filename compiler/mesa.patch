@@ -14780,3 +14780,387 @@ compared, and only then whether it can stand there at all. Every program comes o
  
          ralloc_free(c);
  }
+
+77. v3d_compile() says before it has begun in earnest that a program takes long: the first of the strategies with two threads holds more values than there are registers, and its instructions times the most values at once are 150,000 or
+more (v3d_is_long()). It gives up there if whoever calls asked for that (nir_shader.not_if_long). Of 509 kernels of macOS's frameworks 22 are such, and they take 85 of 100 parts of the time for all. And it gives up between strategies, and
+between orders of instructions, when a word that the caller names has become true (v3d_stop): nobody waits for the program any more, as the process ends. Where one of the winner's instructions cannot be written down the next best strategy
+stays, and of a fragment program the other form: that is found out when they are put in order, by which time the others were gone.
+
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -6610,6 +6610,22 @@
+         c->waiting = NULL;
+         if (registers)
+                 v3d_vir_to_qpu(c, registers);
++
++        /* The other form of a fragment program is there for this alone: that an
++         * instruction of the better one cannot be written down.
++         */
++        struct v3d_compile *before = c->before;
++        if (!before)
++                return;
++        c->before = NULL;
++        if (c->compilation_result != V3D_COMPILATION_SUCCEEDED && before->waiting) {
++                v3d_order_now(before);
++                if (before->compilation_result == V3D_COMPILATION_SUCCEEDED)
++                        vir_exchange(c, before);
++        }
++        free(before->waiting);
++        before->waiting = NULL;
++        vir_free_instructions(before);
+ }
+ 
+ /* BroadcomV3D71: whether the program after vir_opt_further() is the better one:
+@@ -6662,6 +6678,10 @@
+         }
+         if (!is_better(c, before))
+                 vir_exchange(c, before);
++        if (c->waiting && before->waiting) {
++                c->before = before; /* v3d_order_now() */
++                return;
++        }
+         free(before->waiting);
+         before->waiting = NULL;
+         vir_free_instructions(before);
+--- a/src/broadcom/compiler/qpu_schedule.c
++++ b/src/broadcom/compiler/qpu_schedule.c
+@@ -3181,6 +3181,8 @@
+         for (unsigned k = 0; k <= tries; k++) {
+                 if (k == tries && chosen == tries - 1)
+                         break; /* it is there */
++                if (k != 0 && v3d_stopped())
++                        break; /* nobody wants it, but it is whole */
+                 *scoreboard = was;
+                 block->branch_uniform = branch_uniform;
+                 block->branch_qpu_ip = branch_qpu_ip;
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -1303,6 +1303,17 @@
+ 
+ void v3d_vir_to_qpu(struct v3d_compile *c, struct qpu_reg *temp_registers);
+ void v3d_order_now(struct v3d_compile *c);
++
++/* BroadcomV3D71: what this thread compiles is given up as soon as that is true: nobody
++ * waits for it any more. NULL: never. v3d_compile() gives NULL then, and says nothing.
++ */
++extern _Thread_local const volatile bool *v3d_stop;
++
++static inline bool
++v3d_stopped(void)
++{
++        return v3d_stop != NULL && *v3d_stop;
++}
+ uint32_t v3d_qpu_schedule_instructions(struct v3d_compile *c);
+ void qpu_validate(struct v3d_compile *c);
+ struct qpu_reg *v3d_register_allocate(struct v3d_compile *c);
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -5236,6 +5236,23 @@
+  */
+ #define V3D_PROBE_PRESSURE_MARGIN 8
+ 
++_Thread_local const volatile bool *v3d_stop;
++
++/* BroadcomV3D71: whether a program takes long to compile: it holds more values than there are
++ * registers for two threads, so that each strategy has to be tried to its end, and is no small one.
++ * Of 509 kernels of macOS's frameworks these are 22, and took 85 of 100 parts of the time for all.
++ * With less than that a first program would be had hardly sooner than the best one, and some are
++ * half as quick: a blur by a mask, 43 ms for the first and 57 for the best.
++ */
++static bool
++v3d_is_long(struct v3d_compile *p)
++{
++        unsigned count = 0;
++        vir_for_each_inst_inorder(inst, p)
++                count++;
++        return p->max_pressure > 64 && (uint64_t)count * p->max_pressure >= 150000;
++}
++
+ static struct v3d_compile *
+ probe_strategy(const struct v3d_compiler *compiler, struct v3d_key *key,
+                nir_shader *s,
+@@ -5349,6 +5366,12 @@
+                                debug_output_data, program_id, variant_id,
+                                first);
+ 
++        if (s->not_if_long && v3d_is_long(p0)) {
++                s->is_long = true;
++                vir_compile_destroy(p0);
++                return NULL;
++        }
++
+         /* BroadcomV3D71: a large program spills nearly the same with each strategy, and
+          * each takes as long as the first: the first is taken. But one with loops may
+          * hold much less in them if its lookups and its loops stay as they are written:
+@@ -5376,7 +5399,7 @@
+                  */
+                 uint32_t best_spill_fill_count = UINT32_MAX;
+                 struct v3d_compile *prev = NULL;
+-                for (int32_t strat = first; strat < nstrat; strat++) {
++                for (int32_t strat = first; strat < nstrat && (strat == first || !v3d_stopped()); strat++) {
+                         assert(strategies[strat].max_threads == 2);
+                         struct v3d_compile *c;
+                         if (strat == first) {
+@@ -5447,7 +5470,7 @@
+                  * every candidate failed register allocation.
+                  */
+                 candidates[num_candidates++] = p0;
+-                for (int32_t strat = first + 1; strat < nstrat; strat++) {
++                for (int32_t strat = first + 1; strat < nstrat && !v3d_stopped(); strat++) {
+                         if (skip_compile_strategy(candidates[num_candidates - 1], strat))
+                                 continue;
+                         candidates[num_candidates++] =
+@@ -5462,7 +5485,7 @@
+ 
+                 uint32_t min_pressure = candidates[0]->max_pressure;
+                 bool finished[ARRAY_SIZE(strategies)] = { false };
+-                for (int rank = 0; rank < num_candidates; rank++) {
++                for (int rank = 0; rank < num_candidates && !v3d_stopped(); rank++) {
+                         struct v3d_compile *p = candidates[rank];
+                         /* The fallback scheduler optimises its own NIR-level
+                          * pressure estimate, which diverges from the pre-spill
+@@ -5531,7 +5554,7 @@
+                  * failure: spilling is unrestricted in 2-thread strategies,
+                  * but RA can still fail).
+                  */
+-                for (int rank = 0; rank < num_candidates && !chosen; rank++) {
++                for (int rank = 0; rank < num_candidates && !chosen && !v3d_stopped(); rank++) {
+                         if (finished[rank])
+                                 continue;
+                         struct v3d_compile *p = candidates[rank];
+@@ -5561,7 +5584,7 @@
+          * for each time that 16 threads store or fetch a value, which is as much as
+          * 16 instructions: an order that needs none of it wins nearly always.
+          */
+-        if (chosen->spills + chosen->fills != 0 && s->info.stage == MESA_SHADER_COMPUTE && !s->first_order) {
++        if (chosen->spills + chosen->fills != 0 && s->info.stage == MESA_SHADER_COMPUTE && !s->first_order && !v3d_stopped()) {
+                 struct v3d_compile *c =
+                         vir_compile_init(compiler, key, s, debug_output,
+                                          debug_output_data, program_id, variant_id,
+@@ -5578,17 +5601,57 @@
+                         chosen = c;
+         }
+ 
+-        for (int i = 0; i < num_candidates; i++) {
+-                if (candidates[i] != chosen)
+-                        vir_compile_destroy(candidates[i]);
+-        }
+-
+         /* BroadcomV3D71: which one stays goes by what is put aside, which is known
+          * without the order of the instructions. To find that takes longer than all
+-         * the rest: only this one gets it.
++         * the rest: only this one gets it. If one of its instructions cannot be written
++         * down then, which was never seen, the next best one stays.
+          */
+         v3d_order_now(chosen);
++        while (chosen->compilation_result != V3D_COMPILATION_SUCCEEDED && !v3d_stopped()) {
++                struct v3d_compile *next = NULL;
++                for (int i = 0; i < num_candidates; i++) {
++                        struct v3d_compile *p = candidates[i];
++                        if (p->compilation_result == V3D_COMPILATION_SUCCEEDED && p->waiting &&
++                            (!next || p->spills + p->fills < next->spills + next->fills ||
++                             (p->spills + p->fills == next->spills + next->fills &&
++                              p->compile_strategy_idx < next->compile_strategy_idx)))
++                                next = p;
++                }
++                /* then those that were only looked at, and those that were not tried */
++                for (int i = 0; i < num_candidates && !next; i++) {
++                        if (candidates[i]->probe_only) {
++                                candidates[i]->max_tmu_spills = UINT32_MAX;
++                                finish_strategy(candidates[i]);
++                                if (candidates[i]->compilation_result == V3D_COMPILATION_SUCCEEDED)
++                                        next = candidates[i];
++                        }
++                }
++                for (int32_t strat = first; strat < nstrat && !next; strat++) {
++                        bool tried = false;
++                        for (int i = 0; i < num_candidates; i++)
++                                tried |= candidates[i]->compile_strategy_idx == strat;
++                        if (tried)
++                                continue;
++                        struct v3d_compile *c =
++                                probe_strategy(compiler, key, s, debug_output,
++                                               debug_output_data, program_id,
++                                               variant_id, strat);
++                        candidates[num_candidates++] = c;
++                        finish_strategy(c);
++                        if (c->compilation_result == V3D_COMPILATION_SUCCEEDED)
++                                next = c;
++                }
++                if (!next)
++                        break;
++                chosen = next;
++                v3d_order_now(chosen);
++        }
+ 
++        for (int i = 0; i < num_candidates; i++) {
++                if (candidates[i] != chosen)
++                        vir_compile_destroy(candidates[i]);
++        }
++
+         return chosen;
+ }
+ 
+@@ -5610,6 +5673,9 @@
+ 
+         MESA_TRACE_FUNC();
+ 
++        if (v3d_stopped())
++                return NULL;
++
+         /* BroadcomV3D71: the strategy that another program took, and no other */
+         const bool alone = s->settled_alone && s->settled_by != 0;
+         if (alone) {
+@@ -5642,6 +5708,8 @@
+                                                   debug_output_data,
+                                                   program_id, variant_id,
+                                                   strat);
++                        if (!c)
++                                return NULL; /* s->is_long */
+                         set_best_compile(&best_c, c);
+                         break;
+                 }
+@@ -5671,6 +5739,10 @@
+                         log_strategy_fallback(c);
+ 
+                 v3d_attempt_compile(c);
++                if (v3d_stopped()) {
++                        vir_compile_destroy(c);
++                        return NULL;
++                }
+                 had_groups |= c->s->rounds_in_groups != 0;
+                 had_whole |= c->s->whole_loops != 0;
+ 
+@@ -5695,6 +5767,11 @@
+                        V3D_COMPILATION_FAILED_REGISTER_ALLOCATION);
+         }
+ 
++        if (v3d_stopped()) {
++                vir_compile_destroy(c);
++                return NULL;
++        }
++
+         /* If the best strategy was not the last, choose that */
+         if (best_c && c != best_c)
+                 set_best_compile(&c, best_c);
+@@ -5791,8 +5868,10 @@
+         /* BroadcomV3D71: a candidate that another one won against was never
+          * finished, and has its program from before vir_opt_further() yet.
+          */
+-        if (c->before)
++        if (c->before) {
++                free(c->before->waiting);
+                 vir_free_instructions(c->before);
++        }
+         free(c->waiting);
+ 
+         ralloc_free(c);
+--- a/src/broadcom/compiler/vir_to_qpu.c
++++ b/src/broadcom/compiler/vir_to_qpu.c
+@@ -499,6 +499,7 @@
+                         mesa_loge("Failed to pack instruction %d: %s", i,
+                                   dump_inst);
+                         c->compilation_result = V3D_COMPILATION_FAILED;
++                        free(temp_registers);
+                         return;
+                 }
+ 
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -4413,6 +4413,10 @@
+    /* BroadcomV3D71: the program is not tried with the order that saves registers: to compare the two */
+    bool first_order;
+ 
++   /* BroadcomV3D71: v3d_compile() gives up, and says is_long, where the program is long and needs more
++    * registers than there are: to find the best one takes long then (v3d_is_long()) */
++   bool not_if_long, is_long;
++
+    /* BroadcomV3D71: a vector of words may begin at any word: what it reads, or writes, goes on beyond 16 bytes */
+    bool reads_on, writes_on;
+ 
+--- a/src/compiler/nir/nir_clone.c
++++ b/src/compiler/nir/nir_clone.c
+@@ -843,6 +843,7 @@
+    ns->rounds_in_groups = s->rounds_in_groups; /* BroadcomV3D71 */
+    ns->lookups_shared = s->lookups_shared;
+    ns->first_order = s->first_order;
++   ns->not_if_long = s->not_if_long;
+    ns->reads_on = s->reads_on;
+    ns->rows_differ = s->rows_differ;
+    ns->small_as_written = s->small_as_written;
+
+78. Whoever compiles can have a word called on the way, every few milliseconds, that may sleep (nir_breath): before each pass over a program, each order of instructions, each round of the register allocation. For work behind
+all other work: on a Raspberry Pi 5 a moving window gets a quarter fewer places a second while another processor compiles, whatever rank that thread has, as they share their memory. No lock is held there that another thread's
+compiling of a kernel needs. In a kernel that takes 2.7 s on a Mac the longest way without a call is 10 to 15 ms.
+
+diff --color -ruN -x *.orig -x .broadcomv3d71 -x __pycache__ -x ci src.base/src/broadcom/compiler/qpu_schedule.c src/src/broadcom/compiler/qpu_schedule.c
+--- a/src/broadcom/compiler/qpu_schedule.c
++++ b/src/broadcom/compiler/qpu_schedule.c
+@@ -3181,6 +3181,7 @@
+         for (unsigned k = 0; k <= tries; k++) {
+                 if (k == tries && chosen == tries - 1)
+                         break; /* it is there */
++                nir_breathe();
+                 if (k != 0 && v3d_stopped())
+                         break; /* nobody wants it, but it is whole */
+                 *scoreboard = was;
+diff --color -ruN -x *.orig -x .broadcomv3d71 -x __pycache__ -x ci src.base/src/broadcom/compiler/vir.c src/src/broadcom/compiler/vir.c
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -6002,6 +6002,7 @@
+ 
+ #define OPTPASS(func)                                                   \
+         do {                                                            \
++                nir_breathe();                                          \
+                 bool stage_progress = func(c);                          \
+                 if (stage_progress) {                                   \
+                         progress = true;                                \
+diff --color -ruN -x *.orig -x .broadcomv3d71 -x __pycache__ -x ci src.base/src/broadcom/compiler/vir_register_allocate.c src/src/broadcom/compiler/vir_register_allocate.c
+--- a/src/broadcom/compiler/vir_register_allocate.c
++++ b/src/broadcom/compiler/vir_register_allocate.c
+@@ -2147,6 +2147,7 @@
+         struct qpu_reg *temp_registers = NULL;
+         struct spill_uses *all = rzalloc(NULL, struct spill_uses);
+         while (true) {
++                nir_breathe();
+                 if (c->spill_size <
+                     V3D_CHANNELS * sizeof(uint32_t) * force_register_spills) {
+                         int node = v3d_choose_spill_node(c, all);
+diff --color -ruN -x *.orig -x .broadcomv3d71 -x __pycache__ -x ci src.base/src/compiler/nir/nir.c src/src/compiler/nir/nir.c
+--- a/src/compiler/nir/nir.c
++++ b/src/compiler/nir/nir.c
+@@ -39,6 +39,9 @@
+ #include "nir_control_flow_private.h"
+ #include "nir_worklist.h"
+ 
++/* BroadcomV3D71 */
++_Thread_local void (*nir_breath)(void);
++
+ #ifndef NDEBUG
+ uint32_t nir_debug = 0;
+ bool nir_debug_print_shader[MESA_SHADER_KERNEL + 1] = { 0 };
+diff --color -ruN -x *.orig -x .broadcomv3d71 -x __pycache__ -x ci src.base/src/compiler/nir/nir.h src/src/compiler/nir/nir.h
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -5491,8 +5491,21 @@
+ }
+ #endif /* NDEBUG */
+ 
++/* BroadcomV3D71: for work behind all other work. Called every few milliseconds on the way, and
++ * may sleep: whoever moves a window feels a busy memory, whatever rank this thread has. NULL: none.
++ */
++extern _Thread_local void (*nir_breath)(void);
++
++static inline void
++nir_breathe(void)
++{
++   if (nir_breath != NULL)
++      nir_breath();
++}
++
+ #define _PASS(pass, nir, do_pass)                                       \
+    do {                                                                 \
++      nir_breathe();                                                    \
+       if (should_skip_nir(#pass)) {                                     \
+          printf("skipping %s\n", #pass);                                \
+          break;                                                         \

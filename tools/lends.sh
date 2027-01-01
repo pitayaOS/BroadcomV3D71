@@ -14,7 +14,8 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/lends.XXXXXX")"; trap 'rm -rf "$work"' EXIT
 xcrun metal -w -mmacosx-version-min=26.0 -o "$work/lends.metallib" tools/lends.metal
 xcrun clang -O1 -g -fobjc-arc -fmodules -Wall -Wextra -Werror -mmacosx-version-min=26.5 -framework Foundation -framework Metal -o "$work/lends" tools/lends.m
 run() { # <plug-in> <words>...  (V3DSOFTMICROS: each job says that it took 20 ms, or a kernel's second program would never be worth its time)
-    env V3DLOG=1 V3DPERF=1 V3DCACHE= V3DPATCH="${V3DPATCH:-10}" V3DSOFTMICROS=20000 V3DBUNDLE="$1" DYLD_INSERT_LIBRARIES="$soft" "$work/lends" "$work/lends.metallib" "${@:2}" 2> "$work/log"
+    local micros=20000; [ "$2" != ends ] || micros=20000000 # (its kernel puts values aside: a program for known arguments is made only after many seconds of the GPU's)
+    env V3DLOG=1 V3DPERF=1 V3DCACHE= V3DPATCH="${V3DPATCH:-10}" V3DSOFTMICROS="$micros" V3DBUNDLE="$1" DYLD_INSERT_LIBRARIES="$soft" "$work/lends" "$work/lends.metallib" "${@:2}" 2> "$work/log"
 }
 tries() { # <plug-in> <case>: a line, and 0 if it lends. (That of a program that ends is its last word: it has no other exit code)
     local said code=0; said="$(run "$1" "$2")" || code=$?
@@ -54,14 +55,15 @@ P
         "        os_unfair_lock_lock(&entry->maker);
         os_unfair_lock_unlock(&entry->maker);" "        dispatch_group_wait(entry->group, DISPATCH_TIME_FOREVER);" "    entry->making = YES;" "    entry->making = YES; entry->group = dispatch_group_create(); dispatch_group_enter(entry->group);" \
         "    entry->making = NO;" "    entry->making = NO; dispatch_group_leave(entry->group);"
-    plant ends "a program that ends asks again and again whether the maker is done" Known.m "            if (atomic_load(&making) > 0) {" "            for (int k = 0; k < 5000 && atomic_load(&making) > 0; k++) { usleep(1000); }
-            if (NO) {"
+    plant ends "a program that ends asks again and again whether the maker is done" BroadcomV3D71Known.m "                if (atomic_load(&both[k]->making) > 0) {" "                for (int j = 0; j < 5000 && atomic_load(&both[k]->making) > 0; j++) { usleep(1000); }
+                if (NO) {"
     [ $missed = 0 ] && echo "lends: ok: each mistake was seen" || { echo "lends: FAILED: a mistake was not seen"; exit 1; }
     exit 0
 fi
 bad=0
 # comments are taken out first; what stands here with a reason may wait that way
-found="$(for file in BroadcomV3D71MTLDriver/*.[mch]; do sed 's://.*$::' "$file" | grep -nE 'QOS_CLASS_BACKGROUND|DISPATCH_QUEUE_PRIORITY_BACKGROUND|dispatch_(group|semaphore)_wait|pthread_(cond_(timed)?wait|rwlock_)|NSCondition|\bsem_wait' | sed "s|^|$file:|"; done || true)"
+# The queue "BroadcomV3D71 long kernels" gets no processor when all are busy, and is to get none: a right program is there already. Who does wait for it, at a process's end or for an archive, waits for a block in it
+found="$(for file in BroadcomV3D71MTLDriver/*.[mch]; do sed 's://.*$::' "$file" | grep -nE 'QOS_CLASS_BACKGROUND|DISPATCH_QUEUE_PRIORITY_BACKGROUND|dispatch_(group|semaphore)_wait|pthread_(cond_(timed)?wait|rwlock_)|NSCondition|\bsem_wait' | grep -v '"BroadcomV3D71 long kernels"' | sed "s|^|$file:|"; done || true)"
 [ -z "$found" ] && echo "no place of the driver waits without an owner, or gives work to the background" || { echo "lends: FAILED: whom these wait for has no owner that macOS could lend a rank, or gets no processor when all are busy:"; echo "$found"; bad=1; }
 for c in $cases; do
     said="$(tries "$bundle" "$c")" || { bad=1; echo "lends: FAILED: $c: $(tail -1 "$work/log")"; }; echo "$said"

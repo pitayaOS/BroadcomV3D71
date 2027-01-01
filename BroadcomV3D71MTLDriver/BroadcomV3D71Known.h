@@ -40,3 +40,18 @@ NSString *BroadcomV3D71KnownSaid(void);
 BOOL BroadcomV3D71KnowsAtOnce(void);
 /// Does this one after the other with all that makes second programs, below all that a person waits for. Not at all if the process ends
 void BroadcomV3D71MakesBeside(dispatch_block_t work);
+/// The same behind everything else that the machine does, for what takes seconds: better programs of a kernel that has a right one (BroadcomV3D71CompileKernelSoon()). What is being compiled when the process ends
+/// is given up
+/// It rests most of the time while anybody else draws: on a Pi a moving window feels one busy processor more, whatever rank that has, for they share their memory. `service`: the kext's, which says how many jobs
+/// there were. V3DRESTS=<n>: n milliseconds of rest for each ten of work, drawing or not; 0: none
+void BroadcomV3D71MakesBehind(io_registry_entry_t service, dispatch_block_t work);
+/// Once in a process, before the first such work and with the rank of what is made beside: another thread may wait for it
+void BroadcomV3D71MakesBehindFirst(dispatch_block_t work);
+/// In such work: how many milliseconds it has rested so far
+uint32_t BroadcomV3D71HasRested(void);
+/// And why, for the log
+const char *BroadcomV3D71WhyItRested(void);
+/// This process has given the GPU a job
+void BroadcomV3D71CountsOwnJob(void);
+/// Until all is made that was to be behind until now, and what came from that. It gets the rank of whoever waits
+void BroadcomV3D71WaitsForBehind(void);

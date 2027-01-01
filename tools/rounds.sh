@@ -6,6 +6,7 @@
 # rounds.sh <soft.dylib>: loops that are too long for the registers when written out in whole (tools/rounds.metal, by the program of tools/loops.m) by our plug-in on the V3D in software,
 # for both chips: the same results as this Mac's GPU, and on a 7.1.10, whose vectors begin at any word, not more lookups than the list below says (with 9 rounds where nobody knows how many).
 #
+export V3DQUICK=0 # (the lookups of the best program are counted, and not those of the first one: tools/quick.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ $# = 1 ] || { sed -n '6,7p' "$0"; exit 2; }

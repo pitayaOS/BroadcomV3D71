@@ -6,6 +6,7 @@
 # crowds.sh <soft.dylib>: tools/crowds.metal by our plug-in on the V3D in software, with and without the order that saves registers (V3DC_FIRST_ORDER), for both chips:
 # the same results as this Mac's GPU, and those called fewer_... with fewer lookups, for less is put aside.
 #
+export V3DQUICK=0 # (it counts what the best program costs, and not the first one of a kernel that takes long to compile: tools/quick.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ $# = 1 ] || { sed -n '6,7p' "$0"; exit 2; }

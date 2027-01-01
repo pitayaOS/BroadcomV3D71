@@ -157,6 +157,22 @@ NSObject<OS_dispatch_data> *BroadcomV3D71Description(BroadcomV3D71Device *device
 
 /// A kernel's program for these threadgroups, to free with BroadcomV3D71FreeKernel(). NULL: there is none, and the log says why.
 const struct v3dc_kernel *BroadcomV3D71CompileKernel(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *options, BOOL *never);
+/// The same for whoever waits. *soon says which one it is. A kernel that takes long to compile and is kept nowhere gets a FIRST program, a right one that is had in a small part of the time. Two others are to be made behind
+/// the running work: the FULL one, which goes the same way and may take its place at once (BroadcomV3D71CompileKernelAlike()), and the BEST one, by BroadcomV3D71CompileKernel(), for the next pipeline that asks. That
+/// one goes another way in most cases, and by Metal's fast rules another way may leave other last digits, which one pipeline is not to do from one dispatch to the next. Until the best one is there the others are kept
+/// and found again, each under a name of its own. V3DQUICK=0, or v3dquick=0 of the kernel's: always the best one
+enum BroadcomV3D71Soon { kBroadcomV3D71IsBest, kBroadcomV3D71IsFirst, kBroadcomV3D71IsFull };
+const struct v3dc_kernel *BroadcomV3D71CompileKernelSoon(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *options, BOOL *never, enum BroadcomV3D71Soon *soon);
+/// The full program: the quickest one of the function as it is written, each float calculated in the same order and grouping as in the first one, so that it leaves the same bits. NULL: there is none
+const struct v3dc_kernel *BroadcomV3D71CompileKernelAlike(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *options);
+/// Whether the one who asks is to have the best program made: YES for the first one only, until it is made. Some programs make a pipeline of the same kernel for each picture
+BOOL BroadcomV3D71AsksForBest(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *options);
+/// So that it is not loaded by a thread of the lowest rank, for which another one waits
+void BroadcomV3D71LoadsCompiler(BroadcomV3D71Device *device);
+/// What this thread compiles from here on is given up soon after *stop has become true. NULL: never
+void BroadcomV3D71StopsWith(const volatile bool *stop);
+/// While this thread compiles, `breath` is called every few milliseconds, and may sleep. NULL: nothing is
+void BroadcomV3D71BreathesWith(void (*breath)(void));
 void BroadcomV3D71FreeKernel(const struct v3dc_kernel *kernel);
 /// Why the kernel cannot be translated, for whatever threadgroups and textures; nil if it can, or if that is not to be known now. The answer is kept as programs are.
 NSString *BroadcomV3D71WhyNoKernel(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *options);

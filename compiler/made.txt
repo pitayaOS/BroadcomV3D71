@@ -2,3 +2,6 @@
 # the same making, so whoever has kept some keeps them over an update. Sources that are not here are a making of their own.
 # <digest of the sources> <making: the digest of those that first made it> [<an earlier making>:<rule>: its programs are the same but for some, enum v3dc_rule in pipeline.h]
 899a72ce39dd7b2bfd3431dc8a5fd506 e08eed56e28c01d465ef8a8befb43c5a
+1c0be26eed26579466836b0d77a90e7b e08eed56e28c01d465ef8a8befb43c5a
+3a1f91ff9e1b40d1b0e8c5f6bca303cf e08eed56e28c01d465ef8a8befb43c5a
+bb9c1d65d7e2abf4d66e096a82259c61 e08eed56e28c01d465ef8a8befb43c5a

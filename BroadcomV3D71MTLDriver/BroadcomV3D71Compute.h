@@ -27,6 +27,8 @@ struct BroadcomV3D71ListedBuffer;
     _Atomic uint64_t tooLongAt;     // when that was, in ns since the start of the machine
     _Atomic uint32_t mostAtOnce;    // and never more, since a job of many times that took too long; 0: none did
     BroadcomV3D71KnownSets *known;  // the programs for known arguments that it has beside it (BroadcomV3D71Known.h), or nil
+    BroadcomV3D71KernelProgram *full; // of a program that was had soon: the one that takes its place, once `isFull` says that it is there
+    _Atomic BOOL isFull, saidFull;
 }
 @end
 

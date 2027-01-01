@@ -127,7 +127,7 @@ static struct Plane planeOf(Place *p, Seen *h, NSUInteger slice, NSUInteger leve
 @end
 
 static struct {
-    _Atomic uint64_t asked, none, again, turns, out;
+    _Atomic uint64_t asked, none, again, turns, out, beside;
 } gAsked;
 static NSMapTable<id, Asker *> *gInto;                    // who asks when the pass into this picture has its turn
 static NSMutableDictionary<NSNumber *, NSString *> *gWhose; // whose picture a number was given for
@@ -732,6 +732,15 @@ static MTLTextureDescriptor *descriptor(MTLPixelFormat format, NSUInteger w, NSU
     }
 }
 
+/// Whether two answers for what one texture holds may stand beside each other, with nothing that writes there between them: the same number, always. But for a surface nobody knows it while a pass or a kernel
+/// writes into any surface of the process, which another group's may do at any moment: then one of them may be 0. Never two that are both a number: that would be two contents
+static BOOL agree(id<MTLTexture> texture, uint64_t one, uint64_t other)
+{
+    const BOOL others = texture.iosurface != NULL && getenv("COPIESTHREADS") != NULL && (one == 0 || other == 0);
+    atomic_fetch_add(&gAsked.beside, one != other && others);
+    return one == other || others;
+}
+
 /// Of every texture, with nothing that runs
 - (void)numbersOfAll:(NSString *)when
 {
@@ -745,11 +754,12 @@ static MTLTextureDescriptor *descriptor(MTLPixelFormat format, NSUInteger w, NSU
             NSObject *const texture = (NSObject *)h->texture;
             const uint64_t number = [texture contentsNumber];
             [self number:number of:h in:p is:number != 0 ? heldBy(p, h) : nil when:when];
-            if (h->texture.parentTexture != nil && h->texture.buffer == nil && [(NSObject *)h->texture.parentTexture contentsNumber] != number) {
-                [wrong appendFormat:@"%@ %@: a view has another number than its parent; ", h->name, when];
+            const uint64_t parents = h->texture.parentTexture != nil && h->texture.buffer == nil ? [(NSObject *)h->texture.parentTexture contentsNumber] : number, again = [texture contentsNumber];
+            if (!agree(h->texture, number, parents)) {
+                [wrong appendFormat:@"%@ %@: a view has another number than its parent, %llu and not %llu; ", h->name, when, number, parents];
             }
-            if ([texture contentsNumber] != number) {
-                [wrong appendFormat:@"%@ %@: asked twice, two numbers; ", h->name, when];
+            if (!agree(h->texture, number, again)) {
+                [wrong appendFormat:@"%@ %@: asked twice, two numbers, %llu and %llu; ", h->name, when, number, again];
             }
             // (Of a surface's not while another group's pass draws into any surface, nor where the ends of its writes are not seen)
             const BOOL maybe = h->texture.iosurface != NULL && (getenv("V3DSEEDONLY") != NULL || getenv("COPIESTHREADS") != NULL);
@@ -1987,12 +1997,13 @@ int main(int count, char **arguments)
             }
             NSArray<NSString *> *said = nil;
             wrong = play(seed, group, steps, left, &said);
-            printf("  with only these steps: %s\n    %s\n", [wrong ?: @"(right this time)" substringToIndex:MIN(wrong.length ?: 18, (NSUInteger)400)].UTF8String, [said componentsJoinedByString:@"\n    "].UTF8String);
+            wrong = wrong ?: @"(right this time)"; // (with threads it may come and go)
+            printf("  with only these steps: %s\n    %s\n", [wrong substringToIndex:MIN(wrong.length, (NSUInteger)400)].UTF8String, [said componentsJoinedByString:@"\n    "].UTF8String);
         }
         });
         uint64_t (*const back)(void) = (uint64_t (*)(void))dlsym(RTLD_DEFAULT, "BroadcomV3D71CopiesGivenBack");
-        printf("copies: %u groups of %u steps, %d wrong; %llu copies were given back; %llu numbers asked, %llu not known, %llu there before, %llu when a pass had its turn, %llu of what another thread had read before\n", many, steps,
-               atomic_load(&bad), back != NULL ? back() : 0, atomic_load(&gAsked.asked), atomic_load(&gAsked.none), atomic_load(&gAsked.again), atomic_load(&gAsked.turns), atomic_load(&gAsked.out));
+        printf("copies: %u groups of %u steps, %d wrong; %llu copies were given back; %llu numbers asked, %llu not known, %llu there before, %llu when a pass had its turn, %llu of what another thread had read before; %llu times nobody knew a surface's for a moment\n", many, steps,
+               atomic_load(&bad), back != NULL ? back() : 0, atomic_load(&gAsked.asked), atomic_load(&gAsked.none), atomic_load(&gAsked.again), atomic_load(&gAsked.turns), atomic_load(&gAsked.out), atomic_load(&gAsked.beside));
         for (NSString *kind in getenv("COPIESNUMBERS") != NULL ? [gKinds.allObjects sortedArrayUsingSelector:@selector(compare:)] : nil) {
             printf("  %s, %lu times\n", kind.UTF8String, (unsigned long)[gKinds countForObject:kind]);
         }

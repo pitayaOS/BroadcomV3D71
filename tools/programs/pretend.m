@@ -72,6 +72,11 @@ static id<MTLDevice> theDevice(void)
             class_replaceMethod([ours class], @selector(registryID), imp_implementationWithBlock(^uint64_t(id me) { return number; }), "Q@:");
         }
 #endif
+#ifdef SOFT
+        if (getenv("V3DSOFTOTHERS") != NULL) {
+            class_replaceMethod([ours class], @selector(acceleratorPort), imp_implementationWithBlock(^io_registry_entry_t(id me) { return 1; }), "I@:");
+        }
+#endif
         device = ours;
     });
     return device;

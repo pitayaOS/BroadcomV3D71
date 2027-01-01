@@ -7,6 +7,7 @@
 set -euo pipefail
 soft="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; first="${2:-1}" seeds="${3:-6}" steps="${4:-1500}"; cd "$(dirname "$0")/.."
 work="$(mktemp -d "${TMPDIR:-/tmp}/reuse.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
 xcrun clang -O1 -g -fobjc-arc -fmodules -Wall -Wno-unused-value -framework Foundation -framework Metal -framework IOSurface -o "$work/reuse" tools/reuse.m
 one() { # <name> <setting>... (perl is the system's, which loses DYLD_INSERT_LIBRARIES: so it is set in there)
     local name="$1" seed threads code; shift

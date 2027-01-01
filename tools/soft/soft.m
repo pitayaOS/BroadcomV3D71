@@ -25,6 +25,17 @@ enum : uint32_t { kService = 0x5f71, kConnection = 0x5f7101, kPage = 16384, kFir
 static struct { uint64_t bytes; mach_vm_address_t host; uint32_t address; BOOL own, cached; mach_port_t stored; uint32_t *pages; uint8_t *clean, *wrote; } s_memory[kMost]; // by handle; `cached`: a program's memory, which the CPU caches (that of some surfaces it does not: nothing here tells); `stored`: those caches are in the memory since the last job; `pages`: with V3DSOFTCACHES
 static NSLock *s_lock;
 static _Atomic unsigned s_jobs, s_failed, s_moves, s_refused;
+/// The number of jobs that the kext says of itself (V3DSOFTOTHERS): as there a new one once a second, as a job ends (`ended`), so that whoever asks sees it some time after. Others' jobs end when this process has none
+static _Atomic uint64_t s_saidJobs, s_saidIn;
+static void sayJobs(BOOL ended)
+{
+    const uint64_t second = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / NSEC_PER_SEC;
+    uint64_t before = atomic_load(&s_saidIn);
+    const char *const others = getenv("V3DSOFTOTHERS");
+    if (second != before && (ended || others != NULL) && atomic_compare_exchange_strong(&s_saidIn, &before, second)) {
+        atomic_store(&s_saidJobs, second * (others != NULL ? strtoull(others, NULL, 10) : 0) + s_jobs);
+    }
+}
 uint32_t softCopyTakes(const struct BroadcomV3D71Move *move); // copytakes.cpp
 bool softTilesOpen(const struct BroadcomV3D71Draw *draw, void *memory, uint32_t address, uint32_t bytes); // tilestakes.cpp
 bool softTilesCan(void);
@@ -858,6 +869,7 @@ static kern_return_t structs(io_connect_t connection, uint32_t selector, const v
     softgpu_between = NULL;
     const uint32_t us = (uint32_t)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1000);
     const unsigned number = ++s_jobs;
+    sayJobs(YES);
     if (jobsFolder() != NULL) {
         keepJob(number, in, draws);
     }
@@ -1050,6 +1062,17 @@ static int boots(const char *name, void *old, size_t *length, void *new, size_t 
     memcpy(old, said, *length);
     return 0;
 }
+/// V3DSOFTOTHERS=<n>: the kext says of itself that other programs have the GPU do n jobs a second, beside those of this one; "none": it says nothing, as to a program in a sandbox (tools/programs/pretend.m gives the device a service then)
+static CFTypeRef CF_RETURNS_RETAINED property(io_registry_entry_t entry, CFStringRef key, CFAllocatorRef allocator, IOOptionBits options)
+{
+    if (!CFEqual(key, CFSTR("PerformanceStatistics"))) { // (as BroadcomV3D71Accelerator::publishStatistics() has it: the number stands nowhere else)
+        return IORegistryEntryCreateCFProperty(entry, key, allocator, options);
+    }
+    const char *const said = getenv("V3DSOFTOTHERS") ?: "0";
+    sayJobs(NO);
+    return strcmp(said, "none") == 0 ? NULL : CFBridgingRetain(@{@"V3DJobs" : @(atomic_load(&s_saidJobs))});
+}
+INSTEAD(property, IORegistryEntryCreateCFProperty)
 INSTEAD(users, confstr)
 INSTEAD(noSurface, IOSurfaceCreate)
 INSTEAD(deaf, dispatch_source_create)

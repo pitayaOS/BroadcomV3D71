@@ -6,6 +6,7 @@
 set -euo pipefail
 soft="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; cd "$(dirname "$0")/.."
 work="$(mktemp -d "${TMPDIR:-/tmp}/places.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
 xcrun clang -O1 -fobjc-arc -fmodules -Wall -framework Foundation -framework Metal -o "$work/places" tools/places.m
 code=0
 for way in "V3DSTALE=5a" "V3DSTALE=5a V3DROWS=2 V3DSTRAIGHT=2" "V3DSTALE=5a V3DCOPIED=0 V3DJOINED=0 V3DWAITS=0"; do

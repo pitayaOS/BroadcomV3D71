@@ -37,6 +37,8 @@ static void (*release)(struct v3dc_pipeline *);
 static bool (*checkKernel)(const void *, size_t, const struct v3dc_kernel_options *, char[256]);
 static bool (*keysOf)(const void *, size_t, uint32_t, struct v3dc_keys *);
 static struct v3dc_kernel *(*createKernel)(const void *, size_t, const struct v3dc_kernel_options *);
+static void (*stopsWith)(const volatile bool *);
+static void (*breathesWith)(void (*)(void));
 static void (*releaseKernel)(struct v3dc_kernel *);
 static uint32_t (*dispatchOf)(const struct v3dc_kernel *, uint32_t, const uint32_t[3], uint32_t, uint32_t[7]);
 static void (*unpack)(enum v3dc_packed, void *, size_t, const void *, size_t, unsigned, unsigned);
@@ -298,6 +300,8 @@ static enum Look loadLibrary(BroadcomV3D71Device *device)
     }
     keysOf = dlsym(library, "v3dc_function_keys");
     createKernel = dlsym(library, "v3dc_kernel_create");
+    stopsWith = dlsym(library, "v3dc_stops_with");
+    breathesWith = dlsym(library, "v3dc_breathes_with");
     releaseKernel = dlsym(library, "v3dc_kernel_free");
     checkKernel = dlsym(library, "v3dc_kernel_check");
     dispatchOf = dlsym(library, "v3dc_kernel_dispatch");
@@ -953,7 +957,7 @@ static void baseOfKernel(uint8_t base[CC_SHA256_DIGEST_LENGTH], const uint8_t *m
         CC_SHA256_Update(&sum, piece, sizeof(piece));
         CC_SHA256_Update(&sum, options->known[i].bytes, options->known[i].count);
     }
-    if (options->known_count != 0) {
+    if (options->known_count != 0 || options->known_plain) {
         const uint8_t way[3] = {options->known_plain, options->known_apart, options->known_rounds};
         CC_SHA256_Update(&sum, way, sizeof(way));
     }
@@ -1925,12 +1929,12 @@ static _Atomic size_t waiting; // bytes that are held until they are written
 enum { kMostWaiting = 32 << 20 };
 
 /// With a folder named to keep programs in, a program that ends waits for what is being compiled and written: a tool that has drawn its frames
-/// with the small programs would else never leave the large one there. V3DENDS=now: it does not, for tests of a program that waits by itself
+/// with the small programs would else never leave the large one there. V3DNOWAIT=1: it does not, for tests of a program that waits by itself
 static void waitsAtTheEnd(void)
 {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        if (getenv("V3DCACHE") != NULL && getenv("V3DENDS") == NULL && folderOfKept() != nil) {
+        if (getenv("V3DCACHE") != NULL && getenv("V3DNOWAIT") == NULL && folderOfKept() != nil) {
             atexit_b(^{
                 while (atomic_load(&compiling) > 0) {
                     usleep(10000);
@@ -2198,6 +2202,9 @@ static id notMade(void)
 static NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *madeFor;
 static NSUInteger madeCount;
 enum { kMostMade = 16384 };
+static NSMutableDictionary<NSString *, NSNumber *> *notBefore; // likewise: full and best programs that could not be made, and when that may be tried again (failedBehind())
+static NSMutableSet<NSString *> *bestAsked; // likewise: kernels whose best program is being made, or waits for its turn (BroadcomV3D71AsksForBest())
+static NSMutableSet<NSString *> *firstOnly; // likewise: kernels whose best program is not made yet (BroadcomV3D71CompileKernelSoon())
 
 static void remember(NSString *pipeline, NSString *name)
 {
@@ -2221,7 +2228,11 @@ NSDictionary<NSString *, NSData *> *BroadcomV3D71ProgramsOf(NSString *pipeline, 
 {
     os_unfair_lock_lock(&keptLock);
     NSSet<NSString *> *names = [madeFor[pipeline] copy];
+    const BOOL waits = [firstOnly intersectsSet:names ?: [NSSet set]];
     os_unfair_lock_unlock(&keptLock);
+    if (waits) {
+        BroadcomV3D71WaitsForBehind();
+    }
     BROADCOMV3D71_LOOKING(looking, archives);
     NSMutableDictionary<NSString *, NSData *> *programs = [NSMutableDictionary dictionary];
     for (NSString *name in names) {
@@ -3111,9 +3122,218 @@ void BroadcomV3D71FreePrograms(const struct v3dc_pipeline *programs)
 
 #pragma mark Kernels
 
+/// The switch, and what V3DQUICK=2 says, for tests: each kernel is a long one
+static int makesSoon(void)
+{
+    static int makes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *said = getenv("V3DQUICK");
+        char arguments[1024] = "";
+        size_t size = sizeof(arguments) - 1;
+        makes = said != NULL ? atoi(said) : sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) != 0 || strstr(arguments, "v3dquick=0") == NULL;
+    });
+    return makes;
+}
+
+static _Thread_local const volatile bool *stop; // of this thread: what it compiles may be given up
+static _Thread_local void (*breathes)(void);    // and it rests now and then
+
+void BroadcomV3D71StopsWith(const volatile bool *when)
+{
+    stop = when;
+    if (stopsWith != NULL) { // (this thread may be another's next)
+        stopsWith(when);
+    }
+}
+
+void BroadcomV3D71BreathesWith(void (*breath)(void))
+{
+    breathes = breath;
+    if (breathesWith != NULL) {
+        breathesWith(breath);
+    }
+}
+
+static const struct v3dc_kernel *compileKernel(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *given, BOOL *never, enum BroadcomV3D71Soon *soon, NSString **named);
+
+/// The name of a kernel's first program, or of the full one: both go the way of the function as it is written, and the first one is what this compiler makes with less allowed. `wanted`: with its origin
+static NSString *nameAsWritten(id<MTLFunction> function, const struct v3dc_kernel_options *options, BOOL full, struct Wanted *wanted)
+{
+    struct v3dc_kernel_options its = *options;
+    its.allowed = full ? options->allowed : V3DC_SOON(options->allowed);
+    its.known_plain = true;
+    baseOfKernel(wanted->origin.base, made != NULL ? made->making : NULL, sameFunction(function), &its);
+    return digitsOf(wanted->origin.base, wanted->numbered);
+}
+
+/// (with keptLock held) Whether a program that is made behind the running work may be tried now
+static BOOL mayBeTried(NSString *name)
+{
+    return notBefore[name] == nil || notBefore[name].unsignedLongLongValue <= clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+/// (with keptLock held) It could not be made. `never`: nor will it be; else, for want of memory or of the compiler, it is tried again after a while, and not by each pipeline that asks meanwhile
+static void failedBehind(NSString *name, BOOL never)
+{
+    enum { kMostNames = 1024 };
+    if (notBefore.count >= kMostNames) {
+        [notBefore removeAllObjects];
+    }
+    notBefore = notBefore ?: [NSMutableDictionary dictionary];
+    notBefore[name] = @(never ? UINT64_MAX : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 30 * NSEC_PER_SEC);
+}
+
+/// For tests: V3DNOTBEHIND=full or best: there is no memory for such programs
+static BOOL isToFail(const char *which)
+{
+    const char *const said = getenv("V3DNOTBEHIND");
+    return said != NULL && strcmp(said, which) == 0;
+}
+
+/// The file of a program for which there is a better one, `better`: it goes behind all that is being written now, and stays if that one could not be written. Root's copy, too
+static void goes(NSString *name, NSString *better)
+{
+    NSString *const file = fileOf(name), *const there = fileOf(better);
+    if (file == nil || there == nil) {
+        return;
+    }
+    writeLater(0, ^{
+        if (access(there.fileSystemRepresentation, F_OK) == 0) {
+            unlink(file.fileSystemRepresentation);
+            const struct Shared place = sharedPlace();
+            if (place.folder != nil && geteuid() == place.owner) {
+                unlink([place.folder stringByAppendingPathComponent:file.lastPathComponent].fileSystemRepresentation);
+            }
+        }
+    });
+}
+
 const struct v3dc_kernel *BroadcomV3D71CompileKernel(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *given, BOOL *never)
 {
+    NSString *name = nil;
     BOOL unused;
+    never = never ?: &unused;
+    const struct v3dc_kernel *const kernel = compileKernel(device, function, given, never, NULL, &name);
+    if (name != nil) { // it is there, or another process had it, or there will be none: nobody is to wait for it any more
+        os_unfair_lock_lock(&keptLock);
+        const BOOL hadOther = [firstOnly containsObject:name];
+        [firstOnly removeObject:name];
+        [bestAsked removeObject:name];
+        if (kernel == NULL) {
+            failedBehind(name, *never);
+        }
+        os_unfair_lock_unlock(&keptLock);
+        if (hadOther && kernel != NULL) {
+            struct v3dc_kernel_options options = *given;
+            options.version = V3DC_VERSION;
+            options.gpu_patch = device.info->patch;
+            options.allowed = BroadcomV3D71Allowed();
+            struct Wanted wanted = wantedIn(made != NULL ? made->making : NULL, NULL, 0, options.gpu_patch);
+            goes(nameAsWritten(function, &options, NO, &wanted), name);
+            goes(nameAsWritten(function, &options, YES, &wanted), name);
+        }
+    }
+    return kernel;
+}
+
+const struct v3dc_kernel *BroadcomV3D71CompileKernelSoon(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *given, BOOL *never, enum BroadcomV3D71Soon *soon)
+{
+    return compileKernel(device, function, given, never, soon, NULL);
+}
+
+BOOL BroadcomV3D71AsksForBest(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *given)
+{
+    struct v3dc_kernel_options options = *given;
+    options.version = V3DC_VERSION;
+    options.gpu_patch = device.info->patch;
+    options.allowed = BroadcomV3D71Allowed();
+    struct Wanted wanted = wantedIn(made != NULL ? made->making : NULL, NULL, 0, options.gpu_patch);
+    baseOfKernel(wanted.origin.base, made != NULL ? made->making : NULL, sameFunction(function), &options);
+    NSString *const name = digitsOf(wanted.origin.base, wanted.numbered);
+    os_unfair_lock_lock(&keptLock);
+    bestAsked = bestAsked ?: [NSMutableSet set];
+    const BOOL first = ![bestAsked containsObject:name] && mayBeTried(name);
+    if (first) {
+        [bestAsked addObject:name];
+    }
+    os_unfair_lock_unlock(&keptLock);
+    return first;
+}
+
+const struct v3dc_kernel *BroadcomV3D71CompileKernelAlike(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *given)
+{
+    struct v3dc_kernel_options options = *given;
+    options.version = V3DC_VERSION;
+    options.gpu_patch = device.info->patch;
+    options.allowed = BroadcomV3D71Allowed();
+    struct Wanted wanted = wantedIn(made != NULL ? made->making : NULL, NULL, 0, options.gpu_patch);
+    baseOfKernel(wanted.origin.base, made != NULL ? made->making : NULL, sameFunction(function), &options);
+    NSString *const best = digitsOf(wanted.origin.base, wanted.numbered), *const first = nameAsWritten(function, &options, NO, &wanted), *const name = nameAsWritten(function, &options, YES, &wanted);
+    __block const struct v3dc_kernel *ready = NULL;
+    enum From from = kNowhere;
+    NSData *bytes = elsewhere(name, &from, ^BOOL(NSData *found) { // another pipeline has had it made, or another process
+        ready = isWanted(found, &wanted, nil) ? kernelOf(found) : NULL;
+        return ready != NULL;
+    });
+    if (ready != NULL) {
+        keepBytes(name, bytes);
+        return ready;
+    }
+    os_unfair_lock_lock(&keptLock);
+    const BOOL may = mayBeTried(name);
+    os_unfair_lock_unlock(&keptLock);
+    NSData *const bitcode = may ? bitcodeOf(function) : nil;
+    if (bitcode.length == 0 || !load(device) || createKernel == NULL || releaseKernel == NULL || stopsWith == NULL) {
+        return NULL;
+    }
+    options.known_plain = true;
+    stopsWith(stop);
+    if (breathesWith != NULL) {
+        breathesWith(breathes);
+    }
+    const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    struct v3dc_kernel *const kernel = createKernel(bitcode.bytes, bitcode.length, &options);
+    if (stop != NULL && *stop) {
+        [device note:[NSString stringWithFormat:@"the kernel %@, as it is written, is given up after %llu ms, as the process ends", function.name, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1000000]];
+    } else {
+        const BOOL there = kernel != NULL && !isToFail("full"), never = there && ((kernel->error[0] != 0 && !mayPass(kernel->error)) || isTooLarge(&kernel->program));
+        bytes = there && kernel->error[0] == 0 ? withOrigin(keepKernel(kernel), &wanted, nil) : nil;
+        ready = isWanted(bytes, &wanted, nil) ? kernelOf(bytes) : NULL;
+        if (ready == NULL) {
+            [device note:[NSString stringWithFormat:@"the kernel %@ has no full program%s", function.name, never ? "" : " for now"]];
+            os_unfair_lock_lock(&keptLock);
+            failedBehind(name, never);
+            os_unfair_lock_unlock(&keptLock);
+        }
+    }
+    if (ready != NULL) {
+        [device note:[NSString stringWithFormat:@"the kernel %@ for threadgroups of %u x %u x %u, as it is written: %u instructions, %llu ms", function.name, options.size[0], options.size[1], options.size[2],
+                                                kernel->program.instructions - kernel->program.table_words, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1000000]];
+        keepBytes(name, bytes);
+        NSString *const file = fileOf(best);
+        if (keptBytes(best) == nil && (file == nil || access(file.fileSystemRepresentation, F_OK) != 0)) { // (else nobody will ask for this one's file)
+            writeWanted(device, name, bytes, nil, nil);
+            goes(first, name);
+        }
+    }
+    if (kernel != NULL) {
+        releaseKernel(kernel);
+    }
+    return ready;
+}
+
+void BroadcomV3D71LoadsCompiler(BroadcomV3D71Device *device)
+{
+    load(device);
+}
+
+static const struct v3dc_kernel *compileKernel(BroadcomV3D71Device *device, id<MTLFunction> function, const struct v3dc_kernel_options *given, BOOL *never, enum BroadcomV3D71Soon *soon, NSString **named)
+{
+    BOOL unused;
+    if (soon != NULL) {
+        *soon = kBroadcomV3D71IsBest;
+    }
     never = never ?: &unused;
     *never = NO;
     if (!knowsCompiler(device)) {
@@ -3134,6 +3354,9 @@ const struct v3dc_kernel *BroadcomV3D71CompileKernel(BroadcomV3D71Device *device
     NSString *name = digitsOf(wanted.origin.base, wanted.numbered), *file = fileOf(name);
     // One for known arguments is the driver's own idea: no archive is asked for it or gets it, and that it cannot be made is nobody's fault
     const BOOL own = options.known_count != 0;
+    if (named != NULL && !own) {
+        *named = name;
+    }
     __block struct v3dc_kernel *ready = NULL;
     NSData *bytes = own ? nil : archived(name, ^BOOL(NSData *found) {
         ready = isWanted(found, &wanted, nil) ? kernelOf(found) : NULL;
@@ -3191,6 +3414,33 @@ const struct v3dc_kernel *BroadcomV3D71CompileKernel(BroadcomV3D71Device *device
         sayPrinting(device, ready->prints_nowhere, function);
         return ready;
     }
+    // An archive that the pipeline is being added to wants the program that stays
+    BroadcomV3D71Looking *const looking = BroadcomV3D71LooksNow();
+    const BOOL mayBeSoon = !own && (options.allowed & V3DC_KERNELS_AHEAD) != 0 && makesSoon() != 0, asks = soon != NULL && mayBeSoon && (looking == nil || looking->taken == nil);
+    // The first program is what this compiler makes with less allowed, and has the name of that: so nobody takes it for the best one. It is kept until that is there, for a process that ends before is not to
+    // compile it again each time
+    struct Wanted first = wanted;
+    NSString *firstName = nil;
+    for (int full = 1; asks && full >= 0; full--) { // what an earlier pipeline or an earlier process has had made until the best one is there: the full one if it came to that
+        firstName = nameAsWritten(function, &options, full, &first);
+        NSData *const kept = elsewhere(firstName, &from, ^BOOL(NSData *found) {
+            ready = isWanted(found, &first, nil) ? kernelOf(found) : NULL;
+            return ready != NULL;
+        });
+        if (ready != NULL) {
+            keepBytes(firstName, kept);
+            noteOnce(device, [NSString stringWithFormat:@"the kernel %@ begins with its %s program, which was kept", function.name, full ? "full" : "first"]);
+            sayPrinting(device, ready->prints_nowhere, function);
+            os_unfair_lock_lock(&keptLock);
+            firstOnly = firstOnly ?: [NSMutableSet set];
+            if (mayBeTried(name)) { // (else there is nothing to wait for)
+                [firstOnly addObject:name];
+            }
+            os_unfair_lock_unlock(&keptLock);
+            *soon = full ? kBroadcomV3D71IsFull : kBroadcomV3D71IsFirst;
+            return ready;
+        }
+    }
     if (!own) {
         ask(kAskedKernel, name, @[function], NULL, &options);
     }
@@ -3198,8 +3448,67 @@ const struct v3dc_kernel *BroadcomV3D71CompileKernel(BroadcomV3D71Device *device
         [device say:@"the compiler in the bundle has no kernels: nothing is computed"];
         return (__bridge void *)notMade();
     }
+    if (stopsWith != NULL) {
+        stopsWith(stop);
+    }
+    if (breathesWith != NULL) {
+        breathesWith(breathes);
+    }
     const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    struct v3dc_kernel *kernel = createKernel(bitcode.bytes, bitcode.length, &options);
+    struct v3dc_kernel *kernel = NULL;
+    if (asks && stopsWith != NULL) {
+        const uint32_t allowed = options.allowed;
+        BOOL isLong = makesSoon() == 2;
+        if (!isLong) {
+            options.allowed = allowed | V3DC_NOT_IF_LONG;
+            kernel = createKernel(bitcode.bytes, bitcode.length, &options);
+            isLong = kernel != NULL && strcmp(kernel->error, V3DC_IS_LONG) == 0;
+        }
+        if (isLong) {
+            if (kernel != NULL) {
+                releaseKernel(kernel);
+            }
+            options.allowed = V3DC_SOON(allowed);
+            options.known_plain = true;
+            kernel = createKernel(bitcode.bytes, bitcode.length, &options);
+            options.known_plain = given->known_plain;
+            bytes = kernel != NULL && kernel->error[0] == 0 ? withOrigin(keepKernel(kernel), &first, nil) : nil;
+            ready = isWanted(bytes, &first, nil) ? kernelOf(bytes) : NULL;
+            if (ready != NULL) {
+                [device note:[NSString stringWithFormat:@"the kernel %@ for threadgroups of %u x %u x %u takes long to compile: first one of %u instructions, %llu ms", function.name, options.size[0],
+                                                        options.size[1], options.size[2], kernel->program.instructions - kernel->program.table_words, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1000000]];
+                releaseKernel(kernel);
+                keepBytes(firstName, bytes);
+                writeWanted(device, firstName, bytes, nil, nil);
+                sayPrinting(device, ready->prints_nowhere, function);
+                os_unfair_lock_lock(&keptLock);
+                firstOnly = firstOnly ?: [NSMutableSet set];
+                if (mayBeTried(name)) {
+                    [firstOnly addObject:name];
+                }
+                os_unfair_lock_unlock(&keptLock);
+                *soon = kBroadcomV3D71IsFirst;
+                return ready;
+            }
+            if (kernel != NULL) { // (then it is waited for)
+                releaseKernel(kernel);
+                kernel = NULL;
+            }
+        }
+        options.allowed = allowed;
+    }
+    kernel = kernel ?: createKernel(bitcode.bytes, bitcode.length, &options);
+    if (named != NULL && kernel != NULL && !own && isToFail("best")) {
+        releaseKernel(kernel);
+        kernel = NULL;
+    }
+    if (stop != NULL && *stop) { // the process ends, and this is not to be kept
+        [device note:[NSString stringWithFormat:@"the kernel %@%s is given up after %llu ms, as the process ends", function.name, own ? " with known arguments" : "", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1000000]];
+        if (kernel != NULL) {
+            releaseKernel(kernel);
+        }
+        return NULL;
+    }
     if (kernel == NULL || kernel->error[0] != 0) {
         *never = kernel != NULL && !mayPass(kernel->error);
         if (!own) {

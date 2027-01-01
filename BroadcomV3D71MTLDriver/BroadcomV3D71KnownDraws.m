@@ -842,7 +842,7 @@ NSString *BroadcomV3D71KnownDrawsText(void)
         return x > y ? NSOrderedAscending : x < y ? NSOrderedDescending : NSOrderedSame;
     }];
     enum { kTold = 5 };
-    NSMutableString *const text = [NSMutableString stringWithFormat:@"v3dperf: pixels of long functions in %.1f s, and how many had a program for the draw's numbers:", (double)(now - from) / 1e9];
+    NSMutableString *const text = [NSMutableString stringWithFormat:@"v3dperf: pixels that draws of long functions may fill, covered ones too, in %.1f s, and how many had a program for the draw's numbers:", (double)(now - from) / 1e9];
     for (NSUInteger k = 0; k < order.count && k < kTold; k++) {
         NSArray<NSNumber *> *const of = drawn[order[k]];
         const double pixels = of[0].doubleValue + of[1].doubleValue;

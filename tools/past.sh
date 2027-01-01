@@ -7,6 +7,7 @@
 set -u; cd "$(dirname "$0")/.." || exit 1
 soft="${1:-build/soft/soft.dylib}"; case "$soft" in /*) ;; *) soft="$PWD/$soft";; esac
 out="$(mktemp -d "${TMPDIR:-/tmp}/past.XXXXXX")" || exit 1
+trap 'rm -rf "$out"' EXIT
 xcrun metal -mmacosx-version-min=26.0 -o "$out/past.metallib" tools/past.metal || exit 1
 xcrun clang -fobjc-arc -O1 -Wall -Wextra -Werror -mmacosx-version-min=26.0 -framework Metal -framework Foundation -o "$out/past" tools/past.m || exit 1
 bad=0; cores=0

@@ -699,6 +699,7 @@ enum {
 					 * them differs from one without in nothing but that, also where fast arithmetic has changed the function. The same limits: targets of floats, and a
 					 * calculated float's bits. Without known numbers it is to be that very program, which whoever takes one with them has to see for himself */
 	V3DC_ENDS_AS_WRITTEN = 1 << 30, /* a fragment program runs to its end also when it has given up all of its pixels (v3d_nir_end_early()): only to compare */
+	V3DC_NOT_IF_LONG = 1u << 31,    /* v3dc_kernel_create() alone: a kernel that takes long to compile gets no program, and `error` is V3DC_IS_LONG */
 	V3DC_ON_ANY_CHIP = 1 << 19,     /* V3DC_READS_ON and V3DC_WRITES_ON also for chips that have not shown it: tools/vectors.m asks them */
 };
 
@@ -803,6 +804,14 @@ V3DC_SHOWN void v3dc_pipeline_free(struct v3dc_pipeline *pipeline);
 /* A kernel's program. Never NULL but when there is no memory; free with v3dc_kernel_free(). */
 V3DC_SHOWN struct v3dc_kernel *v3dc_kernel_create(const void *bitcode, size_t bytes, const struct v3dc_kernel_options *options);
 V3DC_SHOWN void v3dc_kernel_free(struct v3dc_kernel *kernel);
+/* The error of a kernel that was not to be compiled if that takes long (V3DC_NOT_IF_LONG) */
+#define V3DC_IS_LONG "it takes long"
+/* And how one gets a right program soon all the same, which is not the best one: one way alone, and its instructions in the first order that is found */
+#define V3DC_SOON(allowed) (((allowed) & ~(uint32_t)V3DC_KERNELS_AHEAD) | V3DC_FIRST_ORDER | V3DC_FIRST_SCHEDULE)
+/* What this thread compiles from now on is given up soon after *stop has become true, and ends with an error: for work that nobody waits for, in a process that ends. NULL: never */
+V3DC_SHOWN void v3dc_stops_with(const volatile bool *stop);
+/* `breath` is called every few milliseconds while this thread compiles, and may sleep: no lock is held then that another thread's compiling needs. NULL: nothing is */
+V3DC_SHOWN void v3dc_breathes_with(void (*breath)(void));
 /* Whether the kernel can be translated, for a pipeline that is made before its threadgroups' size and its textures are known: `options` as for
  * v3dc_kernel_create(), of which size and image_formats are not looked at. False: `error` says why. Much less work than the program. */
 V3DC_SHOWN bool v3dc_kernel_check(const void *bitcode, size_t bytes, const struct v3dc_kernel_options *options, char error[256]);
