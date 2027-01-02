@@ -14,6 +14,7 @@
 #include <llvm-c/Core.h>
 #include "links.h"
 #include "pipeline.h"
+#include "room.h"
 
 struct answer {
 	uint8_t *bytes;
@@ -279,6 +280,11 @@ put_argument(struct answer *a, LLVMValueRef name, LLVMValueRef stitching)
 void *
 v3dc_stitching(const void *bitcode, size_t bytes, size_t *length)
 {
+	if (!has_room()) {
+		__block void *made;
+		with_room(^{ made = v3dc_stitching(bitcode, bytes, length); });
+		return made;
+	}
 	struct answer a = { 0 };
 	*length = 0;
 	LLVMContextRef context = LLVMContextCreate();
@@ -335,6 +341,11 @@ v3dc_stitching(const void *bitcode, size_t bytes, size_t *length)
 uint32_t
 v3dc_most_threads(const void *bitcode, size_t bytes)
 {
+	if (!has_room()) {
+		__block uint32_t made;
+		with_room(^{ made = v3dc_most_threads(bitcode, bytes); });
+		return made;
+	}
 	LLVMContextRef context = LLVMContextCreate();
 	LLVMModuleRef module = NULL;
 	uint32_t most = 0;
@@ -362,6 +373,11 @@ v3dc_most_threads(const void *bitcode, size_t bytes)
 bool
 v3dc_mesh_says(const void *bitcode, size_t bytes, struct v3dc_mesh *mesh, uint32_t *most_groups)
 {
+	if (!has_room()) {
+		__block bool made;
+		with_room(^{ made = v3dc_mesh_says(bitcode, bytes, mesh, most_groups); });
+		return made;
+	}
 	LLVMContextRef context = LLVMContextCreate();
 	LLVMModuleRef module = NULL;
 	unsigned n = 0;
@@ -404,6 +420,11 @@ v3dc_mesh_says(const void *bitcode, size_t bytes, struct v3dc_mesh *mesh, uint32
 uint32_t
 v3dc_patches(const void *bitcode, size_t bytes, uint32_t *points)
 {
+	if (!has_room()) {
+		__block uint32_t made;
+		with_room(^{ made = v3dc_patches(bitcode, bytes, points); });
+		return made;
+	}
 	LLVMContextRef context = LLVMContextCreate();
 	LLVMModuleRef module = NULL;
 	uint32_t kind = V3DC_PATCH_NONE;
@@ -657,6 +678,11 @@ argument(struct answer *a, size_t pointer, LLVMValueRef *list, unsigned n, uint3
 void *
 v3dc_description(const void *bitcode, size_t bytes, size_t *length)
 {
+	if (!has_room()) {
+		__block void *made;
+		with_room(^{ made = v3dc_description(bitcode, bytes, length); });
+		return made;
+	}
 	static const struct { const char *name; uint32_t kind, list; } stages[] = { { "air.fragment", 1, 2 }, { "air.kernel", 2, 4 }, { "air.vertex", 3, 5 } };
 	struct answer a = { .failed = false };
 	LLVMContextRef context = LLVMContextCreate();

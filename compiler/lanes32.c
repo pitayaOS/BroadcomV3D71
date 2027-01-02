@@ -911,7 +911,7 @@ refuse_made_for_32(struct translator *t, LLVMValueRef function, LLVMValueRef *ar
 		return;
 	for (unsigned k = 0; k < count; k++) {
 		LLVMValueRef parts[64];
-		const unsigned n = arguments[k] != NULL ? LLVMGetMDNodeNumOperands(arguments[k]) : 0;
+		const unsigned n = arguments[k] != NULL && LLVMIsAMDNode(arguments[k]) != NULL ? LLVMGetMDNodeNumOperands(arguments[k]) : 0;
 		if (n < 2 || n > ARRAY_SIZE(parts))
 			continue;
 		LLVMGetMDNodeOperands(arguments[k], parts);

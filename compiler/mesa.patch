@@ -15164,3 +15164,119 @@ diff --color -ruN -x *.orig -x .broadcomv3d71 -x __pycache__ -x ci src.base/src/
        if (should_skip_nir(#pass)) {                                     \
           printf("skipping %s\n", #pass);                                \
           break;                                                         \
+
+79. What a program may take has an end. Some steps take memory by the square of the values that they are given: register allocation has a bit for each two of them, and a list of all pairs that are alive at once, which are counted
+in 32 bits. Beyond 1 GB, or 16 million pairs, the program is given up, and no other strategy is tried (v3d_gives_up, which whoever calls may set, too). And nir_lower_vars_to_ssa() gives its notes back where it has found nothing to do:
+they stayed until the shader went, and a shader with 256 loops and arrays came to 3 GB by that alone. All programs that come out are the same ones.
+
+diff --color -ruN src.base/src/broadcom/compiler/v3d_compiler.h src/src/broadcom/compiler/v3d_compiler.h
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -1309,10 +1309,15 @@
+  */
+ extern _Thread_local const volatile bool *v3d_stop;
+ 
++/* And the same where the program is too large, or has taken too long: by v3d_register_allocate(), or
++ * whoever called. It stays until whoever calls takes it back.
++ */
++extern _Thread_local bool v3d_gives_up;
++
+ static inline bool
+ v3d_stopped(void)
+ {
+-        return v3d_stop != NULL && *v3d_stop;
++        return v3d_gives_up || (v3d_stop != NULL && *v3d_stop);
+ }
+ uint32_t v3d_qpu_schedule_instructions(struct v3d_compile *c);
+ void qpu_validate(struct v3d_compile *c);
+diff --color -ruN src.base/src/broadcom/compiler/vir.c src/src/broadcom/compiler/vir.c
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -5237,6 +5237,7 @@
+ #define V3D_PROBE_PRESSURE_MARGIN 8
+ 
+ _Thread_local const volatile bool *v3d_stop;
++_Thread_local bool v3d_gives_up;
+ 
+ /* BroadcomV3D71: whether a program takes long to compile: it holds more values than there are
+  * registers for two threads, so that each strategy has to be tried to its end, and is no small one.
+diff --color -ruN src.base/src/broadcom/compiler/vir_register_allocate.c src/src/broadcom/compiler/vir_register_allocate.c
+--- a/src/broadcom/compiler/vir_register_allocate.c
++++ b/src/broadcom/compiler/vir_register_allocate.c
+@@ -27,6 +27,12 @@
+ #include "common/v3d_device_info.h"
+ #include "v3d_compiler.h"
+ 
++
++/* BroadcomV3D71: what a program may take to have its registers. Beyond that it is given up, whoever
++ * sent it: a small machine has not much more memory than that.
++ */
++#define V3D_MOST_RA_BYTES (1024u << 20)
++#define V3D_MOST_RA_PAIRS (16u << 20) /* some 20 bytes each, in all */
+ #define ACC_INDEX     0
+ #define ACC_COUNT     6
+ 
+@@ -887,6 +893,14 @@
+                 const uint32_t i = sorted[s];
+                 uint32_t kept = 0;
+ 
++                /* BroadcomV3D71: thousands of values that are all alive at
++                 * once. (The pairs are counted in 32 bits, too.)
++                 */
++                if (num_pairs > V3D_MOST_RA_PAIRS) {
++                        v3d_gives_up = true;
++                        break;
++                }
++
+                 if (size - num_pairs < num_live) {
+                         size = MAX2(size * 2, num_pairs + num_live + 256);
+                         pairs = reralloc(c, pairs, struct pair, size);
+@@ -1979,6 +1993,20 @@
+         else
+                 num_ra_nodes += ARRAY_SIZE(implicit_rf_nodes);
+ 
++        /* BroadcomV3D71: a bit for each two values, and sets of values for
++         * each block: a program of 100,000 values would take more memory than
++         * a small machine has, and minutes.
++         */
++        uint32_t blocks = 0;
++        vir_for_each_block(block, c)
++                blocks++;
++        if (((uint64_t)num_ra_nodes + 4 * (uint64_t)blocks) * num_ra_nodes / 8 >
++            V3D_MOST_RA_BYTES) {
++                c->nodes = (struct v3d_ra_node_info) { 0 };
++                v3d_gives_up = true; /* no other way has much fewer */
++                return NULL;
++        }
++
+         c->nodes = (struct v3d_ra_node_info) {
+                 .alloc_count = c->num_temps,
+                 .info = ralloc_array_size(c, sizeof(c->nodes.info[0]),
+@@ -2120,6 +2148,15 @@
+ 
+         /* Add register interferences based on liveness data */
+         struct overlaps overlaps = find_overlaps(c);
++        if (v3d_gives_up) {
++                ralloc_free(overlaps.first);
++                ralloc_free(overlaps.temps);
++                ralloc_free(c->nodes.info);
++                c->nodes = (struct v3d_ra_node_info) { 0 };
++                ralloc_free(c->g);
++                c->g = NULL;
++                return NULL;
++        }
+         for (uint32_t i = 0; i < c->num_temps; i++) {
+                 /* And while we are here, let's also flag nodes for
+                  * unused temps.
+diff --color -ruN src.base/src/compiler/nir/nir_lower_vars_to_ssa.c src/src/compiler/nir/nir_lower_vars_to_ssa.c
+--- a/src/compiler/nir/nir_lower_vars_to_ssa.c
++++ b/src/compiler/nir/nir_lower_vars_to_ssa.c
+@@ -837,6 +837,8 @@
+    }
+ 
+    if (!progress) {
++      /* BroadcomV3D71: else it stays as long as the shader */
++      ralloc_free(state.dead_ctx);
+       return nir_no_progress(impl);
+    }
+ 

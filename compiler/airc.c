@@ -272,6 +272,15 @@ main(int argc, char *argv[])
 		k.wide = wide_and_mixed(&k.mixing);
 		size_t bytes;
 		void *bitcode = read_file(argv[2], &bytes);
+		/* AIRC_BEFORE=<file.bc>: that one first, on the same thread */
+		if (getenv("AIRC_BEFORE") != NULL) {
+			size_t before;
+			void *other = read_file(getenv("AIRC_BEFORE"), &before);
+			struct v3dc_kernel *first = v3dc_kernel_create(other, before, &k);
+			printf("airc: before it: %s\n", first == NULL ? "no memory" : first->error[0] != 0 ? first->error : "a program");
+			v3dc_kernel_free(first);
+			free(other);
+		}
 		struct v3dc_kernel *kernel = v3dc_kernel_create(bitcode, bytes, &k);
 		if (kernel == NULL || kernel->error[0] != 0) {
 			printf("airc: FAILED: %s\n", kernel != NULL ? kernel->error : "no memory");

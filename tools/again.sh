@@ -8,7 +8,7 @@
 set -euo pipefail; cd "$(dirname "$0")/.."; root="$PWD"; before=""
 [ "${1:-}" != before ] || { before="$(cd "${3:?the plug-in from before}" && pwd)"; set -- "$2" "${@:4}"; }
 soft="$(cd "$(dirname "${1:?the V3D in software}")" && pwd)/$(basename "$1")"; shift
-work="${KEEP:-$(mktemp -d "${TMPDIR:-/tmp}/again.XXXXXX")}"; [ -n "${KEEP:-}" ] || trap 'rm -rf "$work"' EXIT; mkdir -p "$work"; rm -f "$work/bad"
+work="${KEEP:-$(mktemp -d "${TMPDIR:-/tmp}/again.XXXXXX")}"; [ -n "${KEEP:-}" ] || trap 'rm -rf "$work"' EXIT; mkdir -p "$work"; work="$(cd "$work" && pwd -P)"; rm -f "$work/bad"
 [ $# != 0 ] || set -- log perf whole contents kernels checks seconds fair library number replaced server folder surface opening opengl rest slower long room deaf $([ -n "$before" ] || echo hardly closed keptoff) # (these were never otherwise)
 # a copy of the plug-in whose compiler is ours, with the real one behind it
 plugin="$work/v.bundle" sdk="$(xcrun --sdk macosx --show-sdk-path)"; rm -rf "$plugin"; cp -R "${before:-${V3DBUNDLE:-$root/build/BroadcomV3D71MTLDriver.bundle}}" "$plugin"; parts="$plugin/Contents/Frameworks"
@@ -43,7 +43,7 @@ for name in "$@"; do
     log) run log;;
     perf) run perf V3DPERF=1;;
     whole|contents) run "$name" V3DLATE=1;;
-    kernels) run kernels V3DLATE=1;;
+    kernels) run kernels V3DLATE=1; run kernels V3DLATE=1 V3DQUICK=0;;
     checks) mkdir -p "$work/kept"; run checks V3DCACHE="$work/kept"; run checked V3DCACHE="$work/kept";;
     seconds) run seconds V3DKNOWNNOW=1;;
     fair) run fair V3DLATE=1;;

@@ -22,8 +22,11 @@ xcrun clang "${flags[@]}" -framework Foundation -framework Metal -framework Quar
 # for caprobe --fetch. Metal's compiler is a part of Xcode that is fetched apart (xcodebuild -downloadComponent MetalToolchain), and
 # xcrun does not always find it where the system has put it
 metal="$(ls -d /private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-*/Metal.xctoolchain/usr/bin/metal 2>/dev/null | tail -1 || true)"
-if [ -n "$metal" ]; then "$metal" -mmacosx-version-min=26.0 -o build/fetch.metallib tools/fetch.metal
-else xcrun metal -mmacosx-version-min=26.0 -o build/fetch.metallib tools/fetch.metal; fi
+# Nothing that is installed needs it, only these tests do: without it their libraries are left out.
+metal() { if [ -n "$metal" ]; then "$metal" "$@"; else xcrun metal "$@"; fi; }
+tests=1; metal --version > /dev/null 2>&1 || { tests=0; echo "build-plugin.sh: there is no Metal compiler (xcodebuild -downloadComponent MetalToolchain): the plug-in is built, and the libraries of some tests are left out" >&2; }
+rm -f build/{fetch,scenes,writes,writes-old,fillonpi}.metallib build/fillonpi build/pi/fillonpi
+[ $tests = 0 ] || metal -mmacosx-version-min=26.0 -o build/fetch.metallib tools/fetch.metal
 # tools/scenes.m and its functions, for tools/linux-gpu.sh
 xcrun clang "${flags[@]}" -framework Foundation -framework Metal -framework IOSurface -IBroadcomV3D71 -o build/scenes tools/scenes.m
 xcrun clang "${flags[@]}" -framework Foundation -IBroadcomV3D71MTLDriver -o build/untile tools/untile.m BroadcomV3D71MTLDriver/BroadcomV3D71Tiling.m
@@ -41,15 +44,13 @@ xcrun clang "${flags[@]}" -framework Foundation -framework Metal -IBroadcomV3D71
 xcrun clang "${flags[@]}" -framework Foundation -framework Metal -IBroadcomV3D71 -o build/fuzz tools/fuzz.m
 xcrun clang "${flags[@]}" -framework Foundation -framework Metal -IBroadcomV3D71 -o build/library tools/library.m
 xcrun clang "${flags[@]}" -framework Foundation -framework Metal -IBroadcomV3D71 -o build/given tools/given.m
-bash tools/fillonpi.sh build # build/pi/fillonpi, a program for a Pi's macOS, beside the desktop: whether a function gets every byte of a surface that the GPU has copied. (And build/fillonpi for a Mac)
+[ $tests = 0 ] || bash tools/fillonpi.sh build # build/pi/fillonpi, a program for a Pi's macOS, beside the desktop: whether a function gets every byte of a surface that the GPU has copied. (And build/fillonpi for a Mac)
 # with tools/linked.metal in the same library: its visible function is linked to scene_linked's pipeline
-if [ -n "$metal" ]; then "$metal" -mmacosx-version-min=26.0 -o build/scenes.metallib tools/scenes.metal tools/stages.metal tools/linked.metal
-else xcrun metal -mmacosx-version-min=26.0 -o build/scenes.metallib tools/scenes.metal tools/stages.metal tools/linked.metal; fi
+[ $tests = 0 ] || metal -mmacosx-version-min=26.0 -o build/scenes.metallib tools/scenes.metal tools/stages.metal tools/linked.metal
 # for tools/calls.m: as Metal's compiler has it today, and as it had it for macOS 10.12
 for way in "writes metal3.0 26.0" "writes-old macos-metal1.2 10.12"; do
     read -r name language system <<< "$way"
-    if [ -n "$metal" ]; then "$metal" -std="$language" -mmacosx-version-min="$system" -o "build/$name.metallib" tools/writes.metal
-    else xcrun metal -std="$language" -mmacosx-version-min="$system" -o "build/$name.metallib" tools/writes.metal; fi
+    [ $tests = 0 ] || metal -std="$language" -mmacosx-version-min="$system" -o "build/$name.metallib" tools/writes.metal
 done
 xcrun clang "${flags[@]/-fobjc-arc/}" -framework IOKit -framework CoreFoundation -IBroadcomV3D71 -o build/v3dmem tools/v3dmem.c
 xcrun clang++ -std=gnu++20 "${flags[@]/-fobjc-arc/}" -Wno-missing-field-initializers -framework IOKit -framework CoreFoundation -IBroadcomV3D71 -o build/v3dturns \
@@ -80,6 +81,12 @@ codesign --force --sign - "$out" build/mtlprobe build/caprobe build/v3dmem build
 lipo -info "$out/Contents/MacOS/BroadcomV3D71MTLDriver"
 # The same for the Pi, build/pi/BroadcomV3D71MTLDriver.bundle: without signed pointers, which its processor has not. This Mac cannot run that one.
 pi=build/pi/BroadcomV3D71MTLDriver.bundle; rm -rf "$pi"; mkdir -p build/pi; cp -R "$out" "$pi"
+# For Safari on a system whose volume is sealed: WebKit's GPU process may load programs only from the system's own folders, and there the kernel shows it this bundle a second time, in an empty folder of a driver for
+# virtual machines. Metal asks whether the folder that it is told is protected, which one that is shown is not. So it is told this one, in the bundle itself, with a link to the place where the program is to be loaded from.
+# Nobody else hears the name. Where the kernel shows nothing the link leads nowhere, and Safari draws with the processor. (codesign --verify --strict does not like a link that leads out of the bundle)
+mkdir -m 755 "$pi/Contents/Resources/Safari.bundle" # (the kernel wants both readable for everybody, and the link to be this one to the byte)
+ln -s /System/Library/Extensions/AppleParavirtGPUMetalIOGPUFamily.bundle/Contents/Resources/d/Contents "$pi/Contents/Resources/Safari.bundle/Contents"
+chmod -h 755 "$pi/Contents/Resources/Safari.bundle/Contents"
 libraries=(); [ ! -d "$pi/Contents/Frameworks" ] || libraries=("$pi"/Contents/Frameworks/*.dylib) # (none without the compiler)
 /usr/bin/python3 -I tools/plainreturns.py --pi "$pi/Contents/MacOS/BroadcomV3D71MTLDriver" ${libraries[@]+"${libraries[@]}"}
 # The linker names the folder that this was built in, for a debugger on the Mac that built it: not on a Pi, where it says nothing but somebody's name. The code and the UUID stay as they are

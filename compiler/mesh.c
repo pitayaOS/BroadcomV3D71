@@ -52,7 +52,7 @@ members(struct translator *t, LLVMValueRef node, struct member *to, unsigned *by
 	const unsigned count = operands(node, lines, MOST_MEMBERS);
 	unsigned at = 0;
 	*bytes = 0;
-	if (count == 0 && node != NULL && LLVMGetMDNodeNumOperands(node) != 0)
+	if (count == 0 && node != NULL && LLVMIsAMDNode(node) != NULL && LLVMGetMDNodeNumOperands(node) != 0)
 		fail(t, "a mesh with more than %u members for each vertex or primitive", MOST_MEMBERS);
 	for (unsigned k = 0; k < count && !t->failed; k++) {
 		const unsigned n = operands(lines[k], words, 16);

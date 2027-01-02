@@ -592,7 +592,7 @@ set(struct translator *t, LLVMValueRef v, struct value *value)
 unsigned
 operands(LLVMValueRef node, LLVMValueRef *out, unsigned most)
 {
-	unsigned n = node != NULL ? LLVMGetMDNodeNumOperands(node) : 0;
+	unsigned n = node != NULL && LLVMIsAMDNode(node) != NULL ? LLVMGetMDNodeNumOperands(node) : 0;
 	if (n > most)
 		return 0;
 	LLVMGetMDNodeOperands(node, out);
@@ -6978,6 +6978,10 @@ variable_type(LLVMTypeRef type)
 	return bits_of(type) == 1 ? glsl_bvec_type(n) : bits_of(type) == 64 ? glsl_i64vec_type(n) : is_float(type) ? glsl_vec_type(n) : glsl_ivec_type(n);
 }
 
+/* So many values a function may have as it is translated, before any is found to be needless. Every call is written out, so what is given grows without an end: a function that calls another one twice, which calls a
+ * third one twice, and so on. The largest functions of macOS's own have some 32,000, and a GPU's program of a million instructions nobody waits for. */
+enum { MOST_VALUES = 1000000, WIDE_DIVISION = 3000 /* what becomes of a division of 64 bits */ };
+
 /* A function's blocks, from `first` of NIR's on, where the translator is.
  *
  * LLVM's blocks go on to any other, and NIR as Mesa's compilers take it has ifs and loops only. NIR can also be written with
@@ -7042,6 +7046,10 @@ body(struct translator *t, LLVMValueRef function, nir_block *first)
 		for (LLVMValueRef i = LLVMGetFirstInstruction(order[k]); i != NULL && i != last && !t->failed; i = LLVMGetNextInstruction(i)) {
 			t->now = i;
 			instruction(t, i);
+			if (b->impl->ssa_alloc > MOST_VALUES) { /* (not where it is: that says nothing) */
+				t->now = NULL;
+				fail(t, "more than %u values, with every call written out", MOST_VALUES);
+			}
 		}
 		t->now = last;
 		if (last == NULL)
@@ -8853,31 +8861,36 @@ is_wide_undef(nir_undef_instr *undef)
 	return undef->def.bit_size == 64;
 }
 
-/* Whether something of 64 bits is divided */
-static bool
+/* How often something of 64 bits is divided */
+static uint64_t
 divides_wide(nir_shader *s)
 {
+	uint64_t count = 0;
 	nir_foreach_function_impl(impl, s) {
 		nir_foreach_block(block, impl) {
 			nir_foreach_instr(instr, block) {
 				if (instr->type != nir_instr_type_alu || nir_instr_as_alu(instr)->def.bit_size != 64)
 					continue;
 				switch (nir_instr_as_alu(instr)->op) {
-				case nir_op_udiv: case nir_op_idiv: case nir_op_umod: case nir_op_imod: case nir_op_irem: return true;
+				case nir_op_udiv: case nir_op_idiv: case nir_op_umod: case nir_op_imod: case nir_op_irem: count++; break;
 				default: break;
 				}
 			}
 		}
 	}
-	return false;
+	return count;
 }
 
 /* Integers of 64 bits as pairs of words, and nothing of 64 bits left. False: something is. */
 static bool
-lower_wide(nir_shader *s)
+lower_wide(struct translator *t, nir_shader *s)
 {
 	if (!any_wide(s))
 		return true;
+	if (divides_wide(s) * WIDE_DIVISION > MOST_VALUES) {
+		fail(t, "more than %u values, with its divisions of 64 bits written out", MOST_VALUES);
+		return true;
+	}
 	nir_shader_instructions_pass(s, define_wide, nir_metadata_control_flow, NULL);
 	nir_lower_alu_to_scalar(s, is_wide, NULL);
 	nir_lower_64bit_phis(s);
@@ -9280,6 +9293,11 @@ translate_knowing(const void *bitcode, size_t bytes, const nir_shader_compiler_o
 	if (!t.failed) {
 		/* blocks that jump into ifs and loops, and the local variables into values */
 		nir_lower_goto_ifs(t.b.shader);
+		/* (which writes for each block what it knows of all ways that lead there: a switch of n cases that go on into each other is n * n afterwards) */
+		if (t.b.impl->ssa_alloc > MOST_VALUES)
+			fail(&t, "more than %u values, with its jumps made ifs and loops", MOST_VALUES);
+	}
+	if (!t.failed) {
 		/* a jump to the end from inside, as threads beyond a kernel's grid take: into ifs, for what comes after */
 		nir_lower_returns(t.b.shader);
 		nir_lower_vars_to_ssa(t.b.shader);
@@ -9291,7 +9309,7 @@ translate_knowing(const void *bitcode, size_t bytes, const nir_shader_compiler_o
 			nir_lower_atomics(t.b.shader, the_gpu_does);
 		t.now = NULL;
 		count_in_words(t.b.shader);
-		const bool wide = lower_wide(t.b.shader);
+		const bool wide = lower_wide(&t, t.b.shader);
 		/* Of a loop that goes round twice LLVM makes a flag, true and then false, and an index, 0 and then 1: no counter that Mesa knows */
 		if (wide && (t.allowed & V3DC_ROUNDS_AS_WRITTEN) == 0)
 			count_by_trying(t.b.shader);

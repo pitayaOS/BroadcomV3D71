@@ -23,6 +23,7 @@
 #include <llvm-c/BitReader.h>
 #include "links.h"
 #include "pipeline.h"
+#include "room.h"
 
 static const char mark[8] = "V3DLINKS";
 enum { MOST_ARGUMENTS = 512, MOST_GROUPS = 8, MOST_WORDS = 64 };
@@ -30,6 +31,11 @@ enum { MOST_ARGUMENTS = 512, MOST_GROUPS = 8, MOST_WORDS = 64 };
 void *
 v3dc_with_layout(const void *bitcode, size_t bytes, const char *layout, size_t *length)
 {
+	if (!has_room()) {
+		__block void *made;
+		with_room(^{ made = v3dc_with_layout(bitcode, bytes, layout, length); });
+		return made;
+	}
 	const uint32_t said = (uint32_t)strlen(layout);
 	uint8_t *all = malloc(bytes + said + 4 + sizeof(mark));
 	*length = 0;

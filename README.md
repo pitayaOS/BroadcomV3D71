@@ -1,6 +1,6 @@
 # BroadcomV3D71
 
-BroadcomV3D71 lets macOS 26.5, 26.7.5 and 27.3.1 draw with the GPU of the Raspberry Pi 5, Broadcom's V3D 7.1. Programs get a Metal device, and the desktop, OpenGL and OpenCL run on the GPU. Safari draws web pages with the GPU only if a second copy of the plug-in is on the system volume, which a sealed system does not allow. Firefox needs no second copy.
+BroadcomV3D71 lets macOS 26.5, 26.7.5 and 27.3.1 draw with the GPU of the Raspberry Pi 5, Broadcom's V3D 7.1. Programs get a Metal device, and the desktop, OpenGL and OpenCL run on the GPU. Safari draws web pages with the GPU too, also on a sealed system, if the kernel shows it the plug-in: see [SystemVolume.md](Documents/SystemVolume.md#on-a-sealed-system). Firefox needs nothing of the kind.
 
 It has three parts: a kernel extension that runs the GPU, a Metal plug-in that macOS loads into every program that uses Metal, and a compiler that turns Metal's shaders into programs for the GPU, with [Mesa](https://mesa3d.org)'s V3D compiler behind it.
 
@@ -16,7 +16,7 @@ Nothing of Apple's is in this repository. [Limits.md](Documents/Limits.md) says 
 
 ## Building
 
-You need a Mac with Apple silicon, Xcode with its Metal toolchain, and `uv`, `meson`, `ninja`, `cmake` and `pkgconf` from Homebrew.
+You need a Mac with Apple silicon, Xcode, and `uv`, `meson`, `ninja`, `cmake` and `pkgconf` from Homebrew.
 
 ```sh
 tools/shaders.sh              # fetches and builds Mesa
@@ -32,7 +32,7 @@ The kernel extension goes into the kernel collection, the plug-in into `/Library
 
 ## Security
 
-The kernel extension runs inside the kernel: a mistake in it can stop the machine or damage data. The plug-in runs inside every program that uses Metal and has that program's rights, so its folder must belong to root. Both are signed ad hoc, without a developer's identity, and the system has to accept such code. Two of the extension's classes have names from Apple's own driver, so sandboxed services of macOS that may open Apple's GPU driver can open this one too; see [Using.md](Documents/Using.md#two-names-that-macos-looks-for). 3D in web pages needs a folder on macOS's system volume, and for that a system without the seal and the protection of that volume: macOS then does not notice changed system files. See [SystemVolume.md](Documents/SystemVolume.md).
+The kernel extension runs inside the kernel: a mistake in it can stop the machine or damage data. The plug-in runs inside every program that uses Metal and has that program's rights, so its folder must belong to root. Both are signed ad hoc, without a developer's identity, and the system has to accept such code. Two of the extension's classes have names from Apple's own driver, so sandboxed services of macOS that may open Apple's GPU driver can open this one too; see [Using.md](Documents/Using.md#two-names-that-macos-looks-for). For Safari the kernel shows the plug-in at a place on the system volume that WebKit's sandbox trusts because it is sealed. The plug-in itself is not under that seal, and a fault in it could let a web page take over the Pi. What guards it, and how to switch this off: [SystemVolume.md](Documents/SystemVolume.md#on-a-sealed-system).
 
 ## Licence
 

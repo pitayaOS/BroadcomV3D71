@@ -8,7 +8,7 @@
 # tools/profile-flags.sh: with the profile that comes with the project, or none (PROFILE=none). PROFILE=make: only build/compiler/plugin-counted's library.
 set -euo pipefail; cd "$(dirname "$0")/.."; root="$PWD"; . tools/profile-flags.sh
 llvm="${LLVM:-/opt/homebrew/opt/llvm}"
-files=(ahead air arguments between carried columns counters exact fetching fold imageblocks known lanes32 links matrices mesh narrow commands tables_function mixing moving old onememory own_bytes own_words pipeline printing regions roots rows same sharing still stitch tables_constant tiledata trips lasting turns unpack unset webs widths zeros) # compiler/*.c, all but airc.c
+files=(ahead air arguments between carried columns counters exact fetching fold imageblocks known lanes32 links matrices mesh narrow commands tables_function mixing moving old onememory own_bytes own_words pipeline printing regions roots rows same room sharing still stitch tables_constant tiledata trips lasting turns unpack unset webs widths zeros) # compiler/*.c, all but airc.c
 [ -f build/mesa/flags ] || { echo "compiler.sh: run tools/shaders.sh first: Mesa is not built" >&2; exit 1; }
 # Mesa's source and its libraries for the plug-in must be of compiler/mesa.patch as it is: if they are not, nothing else says so
 patched="$(shasum -a 256 compiler/mesa.patch | cut -c1-64)"

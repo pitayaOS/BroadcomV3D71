@@ -383,9 +383,11 @@ static void triesAgain(NSString *what, enum Kind kind, enum How how, enum Failin
         right += works();
     }
     counted(counts, &failed[1], &well[1]);
-    check(!first && !second && !third && more == 0 && right == 100, [NSString stringWithFormat:@"%@ fails once: missing for a second (%d), tried %u times in it, and then of 100 pictures %d are right", what, !first && !second && !third,
+    // (a kernel has a quick first program: one that fails once is the other one's turn, and nobody sees a failure. V3DQUICK=0: as for everything else)
+    const BOOL two = kind == KERNELS && how == NOTHING && !(getenv("V3DQUICK") != NULL && atoi(getenv("V3DQUICK")) == 0);
+    check((two ? first && second && third : !first && !second && !third) && more == 0 && right == 100, [NSString stringWithFormat:@"%@ fails once: missing for a second (%d), tried %u times in it, and then of 100 pictures %d are right", what, !first && !second && !third,
                                                                                                 more, right]);
-    check(failed[1] == failed[0] + 1 && well[1] == well[0] + 1, [NSString stringWithFormat:@"  counted: %llu failure, %llu time well again", failed[1] - failed[0], well[1] - well[0]]);
+    check(two || (failed[1] == failed[0] + 1 && well[1] == well[0] + 1), [NSString stringWithFormat:@"  counted: %llu failure, %llu time well again", failed[1] - failed[0], well[1] - well[0]]);
     // Always, and it takes a tenth of a second each time: half a minute of sixty pictures a second
     enum { kPictures = 1800 };
     made ? next() : (void)0;
@@ -405,12 +407,15 @@ static void triesAgain(NSString *what, enum Kind kind, enum How how, enum Failin
     const unsigned tries = compilerCalls(kind) - before;
     compilerFails(kind, NOTHING, 0, 0);
     // (a tenth of the time, and before that one try for each thing that is asked for: a kernel's program for the texture's format, for any, and the smallest)
-    check(tries >= 20 && tries <= seconds + 4 && wrong == 0 && others == kPictures,
+    check(tries >= 20 && tries <= seconds + (two ? 10 : 4) && wrong == 0 && others == kPictures,
           [NSString stringWithFormat:@"  fails always, after 0.1 s each time: tried %u times in %.0f s, %.0f %% of the time; of %d pictures of something else in between %d are right", tries, seconds, tries * 10 / seconds, kPictures, others]);
     softLater(2 * kSecond);
+    for (int k = 0; k < 16 && !works(); k++) { // (a kernel that gets a first program is tried twice each time, and so waits for twice as long)
+        softLater(kSecond / 2);
+    }
     const BOOL there = works() && works();
     counted(counts, &failed[2], &well[2]);
-    check(there && failed[2] - failed[1] == tries && well[2] == well[1] + 1, [NSString stringWithFormat:@"  and does not fail any more: %s; counted: %llu failures, %llu time well again", there ? "it is there" : "it is not there",
+    check(there && (two ? failed[2] - failed[1] >= tries / 2 : failed[2] - failed[1] == tries) && well[2] > well[1], [NSString stringWithFormat:@"  and does not fail any more: %s; counted: %llu failures, %llu time well again", there ? "it is there" : "it is not there",
                                                                                                          failed[2] - failed[1], well[2] - well[1]]);
 }
 

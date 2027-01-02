@@ -38,6 +38,7 @@ uint32_t v3d_csd_choose_workgroups_per_supergroup(struct v3d_device_info *devinf
 						  uint32_t threads, uint32_t num_wgs, uint32_t wg_size);
 #include "narrow.h"
 #include "pipeline.h"
+#include "room.h"
 #include "zeros.h"
 #include "between.h"
 #include "lasting.h"
@@ -690,12 +691,64 @@ likely_time(const struct v3d_prog_data *data)
 	return data->clocks * (data->threads == 4 ? 1.0f : 1.1f);
 }
 
+/* ---- what is given up ----
+ *
+ * Anybody may ask for a pipeline of any size, a web page too, and some steps take memory and time by the square of what they are given. What would take more than a small machine has is refused.
+ * macOS's own largest function takes a fiftieth of that, and its longest one a minute on a Raspberry Pi 5. */
+enum { MOST_SECONDS = 240 };
+#define MOST_MEMORY (1024ull << 20)
+
+static _Thread_local void (*their_breath)(void);
+static _Thread_local uint64_t ends_at; /* by spent(); 0: never */
+
+/* What this thread has had of a processor, in nanoseconds: what it waits for is not its own */
+static uint64_t
+spent(void)
+{
+	struct timespec t;
+	return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0 ? (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec : 0;
+}
+
+static void
+breathes(void)
+{
+	if (ends_at != 0 && !v3d_gives_up && spent() > ends_at)
+		v3d_gives_up = true;
+	if (their_breath != NULL)
+		their_breath();
+}
+
+static void
+begins(void)
+{
+	static _Atomic uint64_t most; /* V3DC_MOST_MS, for tests */
+	if (most == 0)
+		most = getenv("V3DC_MOST_MS") != NULL ? MAX2(strtoull(getenv("V3DC_MOST_MS"), NULL, 0), 1) * 1000000 : MOST_SECONDS * 1000000000ull;
+	v3d_gives_up = false;
+	ends_at = spent() + most;
+	nir_breath = breathes;
+}
+
+/* Mesa keeps sets of all values for each block: what goes in, and what goes out */
+static bool
+is_too_large(nir_shader *s)
+{
+	uint64_t blocks = 0, values = 0;
+	nir_foreach_function_impl(impl, s) {
+		values += impl->ssa_alloc;
+		nir_foreach_block(block, impl)
+			blocks++;
+	}
+	return 2 * blocks * values / 8 > MOST_MEMORY;
+}
+
 /* True: `c` is the caller's to drop(), and may be kept. False: to drop() as well */
 static bool
 compile(const struct v3d_compiler *compiler, struct v3d_key *key, nir_shader *s, const struct v3dc_options *options, const char *what,
 	struct compiled *c, char *error)
 {
 	nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+	begins();
 	/* Mesa lets the depth test refuse pixels before a function without images and buffers of its own. Ours writes textures and
 	 * buffers by their addresses, which are counted nowhere: such a function has to run for hidden pixels too, unless it says that
 	 * the tests come first. */
@@ -724,7 +777,8 @@ compile(const struct v3d_compiler *compiler, struct v3d_key *key, nir_shader *s,
 	const bool as_written = s->ends_as_written, alone = late && options->known_count == 0;
 	if (alone && (options->fragment_way & WAY_TO_THE_END) != 0)
 		s->ends_as_written = true;
-	c->code = v3d_compile(compiler, key, &c->data, s, message, options->print ? (void *)options : NULL, 0, 0, &c->bytes);
+	v3d_gives_up |= is_too_large(s);
+	c->code = v3d_gives_up ? NULL : v3d_compile(compiler, key, &c->data, s, message, options->print ? (void *)options : NULL, 0, 0, &c->bytes);
 	uint32_t not_whole_in = s->not_whole, most_in = s->most_in_group;
 	bool rounded = s->halves_rounded, to_the_end = s->ends_as_written && !as_written, ends_early = s->ended_early;
 	/* One that ends where no pixel is left has a branch more for all others, across which nothing is put in order: it stays only if it costs them little, a twentieth at most, and if it needed no
@@ -808,6 +862,10 @@ compile(const struct v3d_compiler *compiler, struct v3d_key *key, nir_shader *s,
 		}
 		free(code);
 		ralloc_free(data);
+	}
+	if (v3d_gives_up && (c->code == NULL || c->bytes == 0 || c->data == NULL)) {
+		snprintf(error, 256, "%s, the program for %s, is too large: it would take more than %s", s->info.name, what, ends_at != 0 && spent() > ends_at ? "four minutes to compile" : "a gigabyte to compile");
+		return false;
 	}
 	if (c->code == NULL || c->bytes == 0 || c->data == NULL) {
 		snprintf(error, 256, "Mesa does not compile %s, the program for %s", s->info.name, what);
@@ -1579,6 +1637,12 @@ lookups_of(nir_shader *s)
 bool
 v3dc_function_keys(const void *bitcode, size_t bytes, uint32_t allowed, struct v3dc_keys *keys)
 {
+	if (!has_room()) {
+		__block bool made;
+		with_room(^{ made = v3dc_function_keys(bitcode, bytes, allowed, keys); });
+		return made;
+	}
+	v3d_gives_up = false; /* what this thread was asked for before says nothing of this */
 	memset(keys, 0, sizeof(*keys));
 	keys->version = V3DC_VERSION;
 	/* the function that a pipeline then starts from (but not one for patches, which is read again when its attributes are known) */
@@ -3850,6 +3914,12 @@ struct v3dc_pipeline *
 v3dc_pipeline_create(const void *vertex_bitcode, size_t vertex_bytes, const void *fragment_bitcode, size_t fragment_bytes,
 		     const struct v3dc_options *options)
 {
+	if (!has_room()) {
+		__block struct v3dc_pipeline *made;
+		with_room(^{ made = v3dc_pipeline_create(vertex_bitcode, vertex_bytes, fragment_bitcode, fragment_bytes, options); });
+		return made;
+	}
+	v3d_gives_up = false; /* what this thread was asked for before says nothing of this */
 	struct v3dc_pipeline *out = calloc(1, sizeof(*out));
 	if (out == NULL)
 		return NULL;
@@ -4513,6 +4583,12 @@ kernel_of(const struct v3dc_kernel_options *options, struct air_linked *linked, 
 bool
 v3dc_kernel_check(const void *bitcode, size_t bytes, const struct v3dc_kernel_options *options, char error[256])
 {
+	if (!has_room()) {
+		__block bool made;
+		with_room(^{ made = v3dc_kernel_check(bitcode, bytes, options, error); });
+		return made;
+	}
+	v3d_gives_up = false; /* what this thread was asked for before says nothing of this */
 	if (options == NULL || options->version != V3DC_VERSION) {
 		snprintf(error, 256, "the compiler is of another version than its user");
 		return false;
@@ -4540,6 +4616,12 @@ v3dc_kernel_check(const void *bitcode, size_t bytes, const struct v3dc_kernel_op
 uint32_t
 v3dc_kernel_width(const void *bitcode, size_t bytes, const struct v3dc_kernel_options *options)
 {
+	if (!has_room()) {
+		__block uint32_t made;
+		with_room(^{ made = v3dc_kernel_width(bitcode, bytes, options); });
+		return made;
+	}
+	v3d_gives_up = false; /* what this thread was asked for before says nothing of this */
 	if (options == NULL || options->version != V3DC_VERSION)
 		return 16;
 	struct air_linked linked;
@@ -4676,6 +4758,12 @@ forget_way(struct way *w)
 struct v3dc_kernel *
 v3dc_kernel_create(const void *bitcode, size_t bytes, const struct v3dc_kernel_options *options)
 {
+	if (!has_room()) {
+		__block struct v3dc_kernel *made;
+		with_room(^{ made = v3dc_kernel_create(bitcode, bytes, options); });
+		return made;
+	}
+	v3d_gives_up = false; /* what this thread was asked for before says nothing of this */
 	struct v3dc_kernel *out = calloc(1, sizeof(*out));
 	if (out == NULL)
 		return NULL;
@@ -5105,7 +5193,7 @@ v3dc_stops_with(const volatile bool *stop)
 void
 v3dc_breathes_with(void (*breath)(void))
 {
-	nir_breath = breath;
+	their_breath = breath;
 }
 
 void

@@ -15,11 +15,14 @@
 #include "ahead.h"
 #include "webs.h"
 
+/* A switch of many cases that go on into each other has as many phis in each of as many blocks, and nothing is found there by trying all of them with all others */
+enum { MOST_COMPARED = 200000000 };
 enum { MOST = 256 }; /* values of a web that are looked at: beyond them it is left as it is */
 
 struct web {
 	nir_scalar seen[MOST];
 	unsigned count;
+	uint64_t left;  /* so many more may be compared, of all in one shader */
 };
 
 static bool
@@ -43,10 +46,13 @@ static bool
 comes_in(struct web *w, nir_scalar one, nir_scalar *value, bool *found)
 {
 	if (goes_through(one)) {
+		w->left -= MIN2(w->left, w->count);
 		if (is_known(w, one))
 			return true;
-		if (w->count >= MOST)
+		if (w->count >= MOST || w->left < w->count) {
+			w->left = w->count >= MOST ? w->left : 0;
 			return false;
+		}
 		w->seen[w->count++] = one;
 	} else if (nir_def_instr(one.def)->type != nir_instr_type_undef) {
 		if (*found && !nir_scalar_equal(one, *value))
@@ -117,6 +123,7 @@ webs(nir_function_impl *impl, struct web *w)
 struct pairs {
 	nir_def *more[MOST], *less[MOST];
 	unsigned count;
+	uint64_t left;  /* so many more may be compared, of all in one shader */
 };
 
 static nir_phi_instr *
@@ -136,6 +143,11 @@ covers(nir_def *more, nir_def *less, struct pairs *on)
 {
 	if (more == less || nir_def_instr(less)->type == nir_instr_type_undef)
 		return true;
+	if (on->left < on->count) { /* then what may be one stays two */
+		on->left = 0;
+		return false;
+	}
+	on->left -= on->count;
 	for (unsigned k = 0; k < on->count; k++) {
 		if (on->more[k] == more && on->less[k] == less)
 			return true;
@@ -500,6 +512,8 @@ one_value_webs(nir_shader *shader)
 	bool found = false;
 	struct web *w = malloc(sizeof(*w));
 	struct pairs *on = malloc(sizeof(*on));
+	if (w != NULL && on != NULL)
+		w->left = on->left = MOST_COMPARED;
 	for (bool progress = s != NULL && w != NULL && on != NULL; progress;) {
 		progress = false;
 		NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL);

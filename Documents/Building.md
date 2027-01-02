@@ -9,7 +9,7 @@ Raspberry Pi, except the tests that say so.
 |---|---|---|
 | A Mac with Apple silicon | macOS 27.2; others may work | The scripts expect Homebrew in `/opt/homebrew` |
 | Xcode | 27.3; others may work | Kernel extension and plug-in, for macOS 26.5 |
-| Xcode's Metal toolchain | the one of that Xcode: `xcodebuild -downloadComponent MetalToolchain` | Shaders of the tools and tests |
+| Xcode's Metal toolchain | the one of that Xcode: `xcodebuild -downloadComponent MetalToolchain` | Only for the tests: their shaders. Without it `tools/build-plugin.sh` leaves those out and builds the driver all the same |
 | Homebrew: `uv`, `meson`, `ninja`, `cmake`, `pkgconf` | current ones | Building Mesa and LLVM |
 | Homebrew: `llvm` | 23 | Only for `build/airc`, a tool for developers; `LLVM=none` leaves it out |
 | Homebrew: `qemu` | a current one | Only for the tests with QEMU |

@@ -5,7 +5,7 @@ What the driver cannot do, or does not do well. Most of what it lacks is refused
 ## Speed
 
 - A large window that is dragged on a screen of 3840 x 2160 does not move smoothly: the GPU needs longer for it than one refresh of the screen.
-- On such a screen a film of 3840 x 2160 in 10 bits does not show all of its 30 pictures a second. One of 1920 x 1080 shows nearly all of them in Firefox. In Safari on a sealed system, where the processor draws, it shows about a third.
+- On such a screen a film of 3840 x 2160 in 10 bits does not show all of its 30 pictures a second. One of 1920 x 1080 shows nearly all of them in Firefox. In Safari, where the processor draws its pages, it shows about a third.
 - A film that is switched to full screen begins slowly: for 5 to 6 seconds it shows some 5 to 15 pictures a second.
 - On such a screen a large window whose contents change all the time gets about 20 to 30 pictures a second under the Dock, and 30 to 60 elsewhere.
 - Screen Sharing takes a good part of the GPU while somebody watches. The desktop is slower then.
@@ -46,7 +46,7 @@ These may draw or calculate wrongly, or fail:
 
 - The driver is for macOS 26.5 (build 25F71). It also runs on 26.7.5 (25G450) and 27.3.1 (26C91). With other versions it is not known whether it works.
 - Installing macOS 26.7.5 over itself left the plug-in in `/Library/GPUBundles`. If another update takes it away, the processor draws the desktop, slowly, until you install the plug-in again; see [Using.md](Using.md#installing).
-- On a system whose volume is sealed, Safari and other programs that show web pages with WebKit draw them without the GPU: the second copy of the plug-in cannot be put there, see [SystemVolume.md](SystemVolume.md).
+- On a system whose volume is sealed, Safari and other programs that show web pages with WebKit draw them with the GPU only if the kernel shows them the plug-in, see [SystemVolume.md](SystemVolume.md#on-a-sealed-system). Else the processor draws them, without 3D. So it is, too, after three crashes of their GPU process within an hour, until the next start. Whether it works on macOS 26.7.5 is not known.
 - Restart the Pi after you have replaced the driver: until then a program in a sandbox may draw nothing new unless you start it again.
 - When a program ends by itself, pieces of its window can stay on the screen for about a second, until the driver has the whole screen drawn anew. Why macOS leaves them is not known.
 - HDR has not been tried.

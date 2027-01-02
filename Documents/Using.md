@@ -17,7 +17,7 @@ the driver is made. [Limits.md](Limits.md) says what it cannot do.
    Without the last line macOS does not load the plug-in where System Integrity Protection guards its files, and then there is no desktop. The flag can be set and taken away only while
    that protection is off, for example in Recovery. Before you replace the bundle, take the flag away with `chflags -R norestricted` and the same path.
 
-3. For Safari, put a second copy on the system's volume: [SystemVolume.md](SystemVolume.md).
+3. For Safari on a sealed system nothing more is to be done, if the kernel shows it the plug-in. Without that it needs a second copy on the system's volume: [SystemVolume.md](SystemVolume.md).
 4. Compile ahead what the setup of a new macOS cannot wait for, by a small program that macOS runs once at each start, as root. Install it as root, too:
 
    ```sh

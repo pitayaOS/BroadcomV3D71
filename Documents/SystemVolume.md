@@ -1,6 +1,20 @@
-# The second copy of the plug-in, on the system's volume
+# Safari and the GPU: on a sealed system, and with a second copy of the plug-in
 
-For whoever installs the driver. Without this copy Safari and other programs that show web pages with WebKit draw them with the processor, and without 3D. Everything else works, and Firefox uses the GPU.
+## On a sealed system
+
+There is no copy to make. The bundle for the Pi has a folder `Contents/Resources/Safari.bundle` with one link in it, to `/System/Library/Extensions/AppleParavirtGPUMetalIOGPUFamily.bundle/Contents/Resources/d/Contents`.
+[The changed kernel](https://github.com/pitayaOS/xnu) shows the bundle there, read-only, and tells its name only to `com.apple.WebKit.GPU`. It does so while System Integrity Protection protects files and the signature check is on, and if the plug-in's signature is on
+the list of trusted programs, every file matches the checksum that the signature has for it, and every file, the folder and the link belong to root, can be changed by nobody else and have the flag `restricted`. All of
+them have to be readable for everybody, or Safari cannot load them. In every other case, and with a kernel that does not do this, Safari draws with the processor.
+
+If that process crashes three times within an hour, Safari draws with the processor until the next start. The boot argument `safarigpu=0` switches it off.
+
+Two of Apple's checks are passed by. WebKit's sandbox lets that process load programs from few places, as it works on what web pages send. This adds one bundle to them that is not sealed. And Metal refuses a driver from
+the folder that the kernel shows. It is given the link inside the plug-in instead, and does not notice where the driver comes from. **A fault in the driver could let a web page take over the Pi.**
+
+## A second copy, without the seal
+
+For whoever installs the driver on a system whose volume is not sealed, with a kernel that does not do this. Without this copy Safari and other programs that show web pages with WebKit draw them with the processor, and without 3D. Everything else works, and Firefox uses the GPU.
 
 ## In short
 
